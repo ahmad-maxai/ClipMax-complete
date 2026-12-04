@@ -716,23 +716,80 @@ internal object KeyboardLayoutSpec {
     }
 
     /**
-     * Computes the canonical shared expanded viewport height for media panels
-     * (Emoji, Stickers, and Kaomoji), ensuring a generous, comfortable browsing
-     * grid that never covers the active target text field or exceeds screen bounds.
+     * Computes the canonical shared viewport height for media panels (Emoji, Stickers, and
+     * Kaomoji) matching the active keyboard preset and orientation so switching between keyboard
+     * and media panels via comma long-press never causes a height jump.
      */
     fun computeMediaViewportSpecDp(
         heightPref: String,
         screenHeightDp: Float,
         isLandscape: Boolean
     ): ViewportSpecDp {
-        val standard = computeViewportSpecDp(heightPref, screenHeightDp, isLandscape)
-        val maxFraction = if (isLandscape) 0.60f else 0.48f
-        val maxMediaBudgetDp = (screenHeightDp * maxFraction - TOOLBAR_HEIGHT_DP).coerceAtLeast(standard.mainPanelHeightDp)
-        val desiredMediaPanelDp = (standard.mainPanelHeightDp * 1.28f).coerceIn(standard.mainPanelHeightDp, maxMediaBudgetDp)
-        return standard.copy(
-            mainPanelHeightDp = desiredMediaPanelDp,
-            totalContentHeightDp = TOOLBAR_HEIGHT_DP + desiredMediaPanelDp
-        )
+        return computeViewportSpecDp(heightPref, screenHeightDp, isLandscape)
+    }
+
+    /**
+     * Enlarged floating key-preview popups are shown ONLY on the alpha keyboard.
+     * Numeric, symbol, and numpad layouts keep normal key press/ripple feedback without popups.
+     */
+    fun shouldShowKeyPreviewPopup(mode: KeyboardMode): Boolean = mode == KeyboardMode.ALPHA
+
+    /**
+     * Subtle low-opacity hairline border color for the floating key-preview popup ONLY,
+     * blending smoothly into its background surface rather than using a bright accent ring.
+     */
+    fun resolveKeyPopupBorderColor(palette: ImeThemePalette): Int =
+        if (palette.isNightMode) 0x14FFFFFF.toInt() else 0x16000000.toInt()
+
+    /**
+     * Ultra-thin hairline stroke width (< 1dp) for the floating key-preview popup ONLY.
+     */
+    fun resolveKeyPopupStrokeWidthPx(density: Float): Int {
+        val safeDensity = if (density > 0f) density else 1f
+        return (safeDensity * 0.45f).toInt().coerceIn(1, 2)
+    }
+
+    data class KeyHitBox(
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int
+    )
+
+    /**
+     * Resolves the nearest interactive key index when a fast tap falls inside inter-key or
+     * inter-row spacing gaps, eliminating dead-zone missed taps without altering visual key gaps.
+     */
+    fun findNearestKeyIndex(
+        x: Float,
+        y: Float,
+        boxes: List<KeyHitBox>,
+        maxDistancePx: Float
+    ): Int {
+        if (boxes.isEmpty() || maxDistancePx < 0f) return -1
+        val maxDistSq = maxDistancePx * maxDistancePx
+        var bestIdx = -1
+        var bestDistSq = Float.MAX_VALUE
+        for (i in boxes.indices) {
+            val b = boxes[i]
+            val dx = when {
+                x < b.left -> b.left - x
+                x > b.right -> x - b.right
+                else -> 0f
+            }
+            val dy = when {
+                y < b.top -> b.top - y
+                y > b.bottom -> y - b.bottom
+                else -> 0f
+            }
+            val distSq = dx * dx + dy * dy
+            if (distSq <= maxDistSq && distSq < bestDistSq) {
+                bestDistSq = distSq
+                bestIdx = i
+                if (distSq == 0f) break
+            }
+        }
+        return bestIdx
     }
 
     /**

@@ -38,6 +38,8 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
@@ -165,6 +167,14 @@ class ClipMaxImeService : InputMethodService() {
     private var imeSurfaceFrame: FrameLayout? = null
     private var contentContainer: LinearLayout? = null
     private var mainViewportFrame: LinearLayout? = null
+    private var viewportPanelHost: FrameLayout? = null
+    private var activePanelTransitionView: View? = null
+    private var activePanelTransitionCleanup: (() -> Unit)? = null
+    private var lastKnownBottomInsetPx: Int = -1
+    private var insetsAppliedThisWindowShow: Boolean = false
+    private val activeKeyboardTouchTargets = mutableListOf<View>()
+    private var activeShiftLayer: GradientDrawable? = null
+    private var lastShiftUiSig: String = ""
     private var clipboardPanelRoot: LinearLayout? = null
     private var clipboardScrollView: android.widget.ScrollView? = null
     private var clipboardCardsContainer: LinearLayout? = null
@@ -258,7 +268,9 @@ class ClipMaxImeService : InputMethodService() {
     private var emojiTabsScrollView: HorizontalScrollView? = null
     private var emojiGridContainer: LinearLayout? = null
     private var emojiRecentSectionContainer: LinearLayout? = null
-    private val emojiSectionViews = mutableListOf<View>()
+    private val emojiSectionViews = mutableListOf<LinearLayout>()
+    private var emojiSectionPopulated = BooleanArray(0)
+    private var emojiPopulateGen = 0
     private val emojiTabViews = mutableListOf<Pair<Int, FrameLayout>>()
     private val emojiScrollTabController = EmojiInterfaceSpec.ContinuousScrollTabController()
 
@@ -631,6 +643,22 @@ class ClipMaxImeService : InputMethodService() {
         }
     }
 
+    override fun onEvaluateFullscreenMode(): Boolean = false
+
+    override fun onComputeInsets(outInsets: Insets) {
+        super.onComputeInsets(outInsets)
+        val root = imeRootFrame ?: return
+        val decor = window?.window?.decorView ?: return
+        if (root.isAttachedToWindow && root.height > 0 && decor.height > 0) {
+            val rootLoc = IntArray(2)
+            root.getLocationInWindow(rootLoc)
+            val top = rootLoc[1].coerceIn(0, decor.height)
+            outInsets.contentTopInsets = top
+            outInsets.visibleTopInsets = top
+            outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_FRAME
+        }
+    }
+
     override fun onConfigureWindow(win: android.view.Window, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
         super.onConfigureWindow(win, isFullscreen, isCandidatesOnly)
         applySystemNavBarTheme(win)
@@ -638,14 +666,21 @@ class ClipMaxImeService : InputMethodService() {
 
     override fun onWindowShown() {
         super.onWindowShown()
+        insetsAppliedThisWindowShow = false
         window?.window?.let { applySystemNavBarTheme(it) }
         if (imeRootFrame != null && computeThemeStateKey() != lastRenderedThemeKey) {
             renderFullImeView()
+        } else {
+            enforceCanonicalImeDimensions()
+        }
+        imeRootFrame?.let { root ->
+            if (!insetsAppliedThisWindowShow) {
+                root.requestApplyInsets()
+            }
         }
     }
 
-    private fun updateWindowInsets(insets: WindowInsets) {
-        val root = imeRootFrame ?: return
+    private fun resolveBottomInsetFromInsets(insets: WindowInsets): Int {
         val (navBottom, gestureBottom) = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
             val nav = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
             val gesture = insets.getInsets(WindowInsets.Type.systemGestures()).bottom
@@ -662,18 +697,61 @@ class ClipMaxImeService : InputMethodService() {
         // If 3-button navigation is active (navBottom > 28dp), use navBottom directly.
         // If gesture navigation or edge-to-edge, apply max(navBottom, gestureBottom, dp(12))
         // ensuring keys never sit flush on top of the gesture navigation bar.
-        val bottomPadding = if (navBottom > dp(28)) {
+        return if (navBottom > dp(28)) {
             navBottom
         } else {
             maxOf(navBottom, maxOf(gestureBottom, dp(12)))
         }
-        imeRootFrame?.setPadding(0, 0, 0, bottomPadding)
+    }
+
+    private fun resolveInitialBottomInsetPx(): Int {
+        val attachedInsets = imeRootFrame?.rootWindowInsets ?: window?.window?.decorView?.rootWindowInsets
+        if (attachedInsets != null) {
+            return resolveBottomInsetFromInsets(attachedInsets).also { lastKnownBottomInsetPx = it }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val metricsInsets = runCatching {
+                getSystemService(WindowManager::class.java)?.currentWindowMetrics?.windowInsets
+                    ?: getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.windowInsets
+            }.getOrNull()
+            if (metricsInsets != null) {
+                return resolveBottomInsetFromInsets(metricsInsets).also { lastKnownBottomInsetPx = it }
+            }
+        }
+        if (lastKnownBottomInsetPx >= 0) {
+            return lastKnownBottomInsetPx
+        }
+        return dp(12)
+    }
+
+    private fun updateWindowInsets(insets: WindowInsets) {
+        val root = imeRootFrame ?: return
+        insetsAppliedThisWindowShow = true
+        val bottomPadding = resolveBottomInsetFromInsets(insets)
+        lastKnownBottomInsetPx = bottomPadding
+        if (root.paddingBottom != bottomPadding) {
+            root.setPadding(0, 0, 0, bottomPadding)
+        }
+    }
+
+    private fun styleKeyPopupView() {
+        val popup = keyPopupView ?: return
+        val borderColor = KeyboardLayoutSpec.resolveKeyPopupBorderColor(currentThemePalette)
+        val strokeWidth = KeyboardLayoutSpec.resolveKeyPopupStrokeWidthPx(resources.displayMetrics.density)
+        popup.background = roundedDrawable(
+            bgColor = colorKeyBg,
+            cornerRadiusPx = dp(8f),
+            strokeColor = borderColor,
+            strokeWidthPx = strokeWidth
+        )
+        keyPopupText?.setTextColor(colorKeyText)
     }
 
     override fun onCreateInputView(): View {
+        val initialBottomPadding = resolveInitialBottomInsetPx()
         val root = FrameLayout(this).apply {
             setBackgroundColor(colorBg)
-            setPadding(0, 0, 0, dp(12))
+            setPadding(0, 0, 0, initialBottomPadding)
             clipChildren = false
             clipToPadding = false
             layoutParams = ViewGroup.LayoutParams(
@@ -742,7 +820,6 @@ class ClipMaxImeService : InputMethodService() {
         // Floating letter preview popup directly on top-level root FrameLayout
         val popup = FrameLayout(this).apply {
             visibility = View.GONE
-            background = roundedDrawable(colorKeyBg, dp(8f), colorAccent)
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
                 elevation = dp(12f)
             }
@@ -756,14 +833,22 @@ class ClipMaxImeService : InputMethodService() {
             addView(tv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         }
         keyPopupView = popup
+        styleKeyPopupView()
         root.addView(popup, FrameLayout.LayoutParams(dp(44), dp(52)))
 
         root.setOnApplyWindowInsetsListener { _, insets ->
             updateWindowInsets(insets)
             insets
         }
+        root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                v.rootWindowInsets?.let { updateWindowInsets(it) } ?: v.requestApplyInsets()
+            }
+            override fun onViewDetachedFromWindow(v: View) = Unit
+        })
 
         renderFullImeView()
+        enforceCanonicalImeDimensions()
         return root
     }
 
@@ -778,9 +863,307 @@ class ClipMaxImeService : InputMethodService() {
         content.setPadding(padLeft, 0, padRight, 0)
     }
 
+    private fun cancelActivePanelTransition(completeEndState: Boolean = false) {
+        val animView = activePanelTransitionView
+        val cleanup = activePanelTransitionCleanup
+        activePanelTransitionView = null
+        activePanelTransitionCleanup = null
+        animView?.animate()?.withEndAction(null)?.cancel()
+        if (completeEndState) {
+            if (animView != null) {
+                animView.alpha = 1f
+                animView.translationY = 0f
+            }
+            cleanup?.invoke()
+        }
+    }
+
+    private fun buildKeyboardPanelWrapper(): FrameLayout {
+        val geom = refreshKeyboardGeometry()
+        syncAutoCapitalization(preserveManualShift = true)
+
+        val wrapper = FrameLayout(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            clipChildren = false
+            clipToPadding = false
+        }
+        keyboardWrapper = wrapper
+
+        val kbContainer = object : LinearLayout(this) {
+            private var gapRoutedTargetKey: View? = null
+            private var gapRoutedPointerId: Int = MotionEvent.INVALID_POINTER_ID
+
+            private fun findNearestKeyForGapTap(rawDown: MotionEvent): View? {
+                if (activeKeyboardTouchTargets.isEmpty()) return null
+                val myLoc = IntArray(2)
+                getLocationOnScreen(myLoc)
+                val targetLoc = IntArray(2)
+                val boxes = ArrayList<KeyboardLayoutSpec.KeyHitBox>(activeKeyboardTouchTargets.size)
+                val attached = ArrayList<View>(activeKeyboardTouchTargets.size)
+                for (candidate in activeKeyboardTouchTargets) {
+                    if (!candidate.isAttachedToWindow || candidate.visibility != View.VISIBLE ||
+                        candidate.width <= 0 || candidate.height <= 0
+                    ) {
+                        continue
+                    }
+                    candidate.getLocationOnScreen(targetLoc)
+                    val l = targetLoc[0] - myLoc[0]
+                    val t = targetLoc[1] - myLoc[1]
+                    boxes.add(KeyboardLayoutSpec.KeyHitBox(l, t, l + candidate.width, t + candidate.height))
+                    attached.add(candidate)
+                }
+                if (boxes.isEmpty()) return null
+                val idx = KeyboardLayoutSpec.findNearestKeyIndex(
+                    x = rawDown.x,
+                    y = rawDown.y,
+                    boxes = boxes,
+                    maxDistancePx = dp(22f)
+                )
+                return attached.getOrNull(idx)
+            }
+
+            private fun dispatchMappedEventToKey(target: View, ev: MotionEvent): Boolean {
+                val myLoc = IntArray(2)
+                val targetLoc = IntArray(2)
+                getLocationOnScreen(myLoc)
+                target.getLocationOnScreen(targetLoc)
+                val dx = (myLoc[0] - targetLoc[0]).toFloat()
+                val dy = (myLoc[1] - targetLoc[1]).toFloat()
+                val mapped = MotionEvent.obtain(ev)
+                mapped.offsetLocation(dx, dy)
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                    mapped.setLocation(
+                        mapped.x.coerceIn(1f, (target.width - 1).coerceAtLeast(1).toFloat()),
+                        mapped.y.coerceIn(1f, (target.height - 1).coerceAtLeast(1).toFloat())
+                    )
+                }
+                val handled = target.dispatchTouchEvent(mapped)
+                mapped.recycle()
+                return handled
+            }
+
+            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                val action = ev.actionMasked
+                val routed = gapRoutedTargetKey
+                if (routed != null && action != MotionEvent.ACTION_DOWN) {
+                    if (!routed.isAttachedToWindow) {
+                        gapRoutedTargetKey = null
+                        gapRoutedPointerId = MotionEvent.INVALID_POINTER_ID
+                    } else {
+                        val handled = dispatchMappedEventToKey(routed, ev)
+                        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                            gapRoutedTargetKey = null
+                            gapRoutedPointerId = MotionEvent.INVALID_POINTER_ID
+                        }
+                        return handled
+                    }
+                }
+                if (action == MotionEvent.ACTION_DOWN) {
+                    if (!isEnabled || isEmojiPickerOpen) return false
+                    gapRoutedTargetKey = null
+                    gapRoutedPointerId = MotionEvent.INVALID_POINTER_ID
+                    val directHandled = super.dispatchTouchEvent(ev)
+                    if (directHandled) return true
+                    val fallbackKey = findNearestKeyForGapTap(ev)
+                    if (fallbackKey != null) {
+                        gapRoutedTargetKey = fallbackKey
+                        gapRoutedPointerId = ev.getPointerId(0)
+                        return dispatchMappedEventToKey(fallbackKey, ev)
+                    }
+                    return false
+                }
+                return super.dispatchTouchEvent(ev)
+            }
+        }.apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setBackgroundColor(colorBg)
+            setPadding(
+                dp(geom.sidePaddingDp).toInt(),
+                dp(geom.topPaddingDp).toInt(),
+                dp(geom.sidePaddingDp).toInt(),
+                dp(geom.bottomPaddingDp).toInt()
+            )
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        keyboardRowsContainer = kbContainer
+        renderKeyboardRows()
+        wrapper.addView(kbContainer)
+        return wrapper
+    }
+
+    private fun openEmojiPickerSmoothly() {
+        val host = viewportPanelHost
+        val viewportContainer = mainViewportFrame
+        if (host == null || viewportContainer == null || !host.isAttachedToWindow || isFilterMode || isSettingsOpen || isClipboardPanelOpen) {
+            isEmojiPickerOpen = true
+            isMediaSearchTyping = false
+            isStickerPackManagerOpen = false
+            isClipboardPanelOpen = false
+            isSettingsOpen = false
+            renderFullImeView()
+            return
+        }
+        cancelActivePanelTransition()
+        dismissLanguagePopup()
+        dismissVariantPopup()
+        dismissContextMenu(animate = false)
+        hideKeyPreview()
+
+        val outgoingViews = ArrayList<View>(host.childCount)
+        for (i in 0 until host.childCount) {
+            val child = host.getChildAt(i)
+            child.isEnabled = false
+            outgoingViews.add(child)
+        }
+
+        isEmojiPickerOpen = true
+        isMediaSearchTyping = false
+        isStickerPackManagerOpen = false
+        isClipboardPanelOpen = false
+        isSettingsOpen = false
+        mediaViewportGen++
+
+        val mediaPanel = buildMediaPickerPanel()
+        mediaPanel.isClickable = true
+        mediaPanel.alpha = 0f
+        mediaPanel.translationY = dp(8f)
+        host.addView(
+            mediaPanel,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        enforceCanonicalImeDimensions()
+        val finishTransition = {
+            if (activePanelTransitionView === mediaPanel) {
+                activePanelTransitionView = null
+                activePanelTransitionCleanup = null
+            }
+            if (!serviceDestroyed && host.isAttachedToWindow) {
+                for (oldChild in outgoingViews) {
+                    if (oldChild.parent === host && oldChild !== mediaPanel) {
+                        host.removeView(oldChild)
+                    }
+                }
+                if (isEmojiPickerOpen) {
+                    keyboardWrapper = null
+                    keyboardRowsContainer = null
+                    activeKeyboardTouchTargets.clear()
+                    letterKeyViews.clear()
+                    shiftButton = null
+                    shiftImageView = null
+                    activeShiftLayer = null
+                    lastShiftUiSig = ""
+                    enterKeyView = null
+                    enterKeyImageView = null
+                }
+            }
+        }
+        activePanelTransitionView = mediaPanel
+        activePanelTransitionCleanup = finishTransition
+
+        mediaPanel.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(110L)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction { finishTransition() }
+            .start()
+        undoRedoHost?.bringToFront()
+    }
+
+    private fun closeEmojiPickerSmoothly() {
+        val host = viewportPanelHost
+        val viewportContainer = mainViewportFrame
+        if (host == null || viewportContainer == null || !host.isAttachedToWindow || isFilterMode || isSettingsOpen || isClipboardPanelOpen) {
+            isEmojiPickerOpen = false
+            isMediaSearchTyping = false
+            isStickerPackManagerOpen = false
+            renderFullImeView()
+            return
+        }
+        cancelActivePanelTransition()
+        dismissEmojiRemoveOverlay()
+        hideKeyPreview()
+
+        val outgoingViews = ArrayList<View>(host.childCount)
+        for (i in 0 until host.childCount) {
+            val child = host.getChildAt(i)
+            child.isEnabled = false
+            outgoingViews.add(child)
+        }
+
+        isEmojiPickerOpen = false
+        isMediaSearchTyping = false
+        isStickerPackManagerOpen = false
+        mediaViewportGen++
+
+        val wrapper = buildKeyboardPanelWrapper()
+        wrapper.isClickable = true
+        wrapper.alpha = 0f
+        host.addView(
+            wrapper,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        enforceCanonicalImeDimensions()
+        val finishTransition = {
+            if (activePanelTransitionView === wrapper) {
+                activePanelTransitionView = null
+                activePanelTransitionCleanup = null
+            }
+            if (!serviceDestroyed && host.isAttachedToWindow) {
+                for (oldChild in outgoingViews) {
+                    if (oldChild.parent === host && oldChild !== wrapper) {
+                        host.removeView(oldChild)
+                    }
+                }
+                if (!isEmojiPickerOpen) {
+                    emojiRemoveOverlay = null
+                    emojiPickerRoot = null
+                    emojiScrollView = null
+                    emojiTabsScrollView = null
+                    emojiGridContainer = null
+                    emojiRecentSectionContainer = null
+                    emojiSectionViews.clear()
+                    emojiTabViews.clear()
+                    stickerScrollView = null
+                    stickerTabsScrollView = null
+                    stickerSectionViews.clear()
+                    stickerTabViews.clear()
+                    kaomojiScrollView = null
+                    kaomojiTabsScrollView = null
+                    kaomojiRecentTabView = null
+                    kaomojiSectionViews.clear()
+                    kaomojiTabViews.clear()
+                }
+            }
+        }
+        activePanelTransitionView = wrapper
+        activePanelTransitionCleanup = finishTransition
+
+        wrapper.animate()
+            .alpha(1f)
+            .setDuration(95L)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction { finishTransition() }
+            .start()
+        undoRedoHost?.bringToFront()
+    }
+
     private fun renderFullImeView() {
         val content = contentContainer ?: return
+        cancelActivePanelTransition()
         refreshCachedThemePalette()
+        styleKeyPopupView()
         lastRenderedThemeKey = computeThemeStateKey()
         lastRenderedKeyboardRowsSig = ""
         lastRenderedClipChipsSig = ""
@@ -825,6 +1208,8 @@ class ClipMaxImeService : InputMethodService() {
         mediaSearchResultsStrip = null
         keyboardWrapper = null
         keyboardRowsContainer = null
+        activeKeyboardTouchTargets.clear()
+        viewportPanelHost = null
         mainViewportFrame = null
         imeRootFrame?.setBackgroundColor(colorBg)
         content.removeAllViews()
@@ -832,6 +1217,8 @@ class ClipMaxImeService : InputMethodService() {
         letterKeyViews.clear()
         shiftButton = null
         shiftImageView = null
+        activeShiftLayer = null
+        lastShiftUiSig = ""
         enterKeyView = null
         enterKeyImageView = null
         searchResultsContainer = null
@@ -853,14 +1240,16 @@ class ClipMaxImeService : InputMethodService() {
         content.addView(buildToolbar())
 
         // 2. Canonical Fixed-Height Main Viewport across all IME panels & overlays
+        val mainPanelPx = dp(viewport.mainPanelHeightDp).toInt()
         val viewportContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
             setBackgroundColor(colorBg)
+            minimumHeight = mainPanelPx
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(viewport.mainPanelHeightDp).toInt()
+                mainPanelPx
             )
         }
         mainViewportFrame = viewportContainer
@@ -869,74 +1258,66 @@ class ClipMaxImeService : InputMethodService() {
         // Status / In-Flight Banner inside fixed viewport (shrinks flexible panel/rows cleanly without height shift)
         viewportContainer.addView(buildStatusBanner())
 
-        if (isSettingsOpen) {
-            // 3. Settings Interface Panel
-            viewportContainer.addView(buildSettingsPanel())
-        } else if (isClipboardPanelOpen) {
-            // 3B. Compact Expandable Saved-Clipboard / Pinned Panel
-            viewportContainer.addView(buildClipboardPanel())
-        } else {
-            // 3C. Live Search Clips Bar or Media Search Bar above keyboard
+        // Live Search Clips Bar or Media Search Bar above panel body when active
+        if (!isSettingsOpen && !isClipboardPanelOpen) {
             if (isEmojiPickerOpen && isMediaSearchTyping) {
                 viewportContainer.addView(buildMediaSearchInterface(viewport))
             } else if (isFilterMode) {
                 viewportContainer.addView(buildSearchInterface(viewport))
             }
-
-            if (isEmojiPickerOpen && !isMediaSearchTyping) {
-                // Unified 3-Mode Native Media Keyboard (Emoji | Stickers | Kaomoji)
-                viewportContainer.addView(buildMediaPickerPanel())
-                if (isFilterMode) {
-                    renderSearchResults()
-                }
-                renderClipChips()
-            } else {
-                // 4. Approved 4-row Ergonomic QWERTY / Numeric Keyboard Container
-                val geom = refreshKeyboardGeometry()
-                syncAutoCapitalization(preserveManualShift = true)
-
-                val wrapper = FrameLayout(this).apply {
-                    layoutDirection = View.LAYOUT_DIRECTION_LTR
-                    clipChildren = false
-                    clipToPadding = false
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        0,
-                        1f
-                    )
-                }
-                keyboardWrapper = wrapper
-
-                val kbContainer = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    clipChildren = false
-                    clipToPadding = false
-                    setBackgroundColor(colorBg)
-                    setPadding(
-                        dp(geom.sidePaddingDp).toInt(),
-                        dp(geom.topPaddingDp).toInt(),
-                        dp(geom.sidePaddingDp).toInt(),
-                        dp(geom.bottomPaddingDp).toInt()
-                    )
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                }
-                keyboardRowsContainer = kbContainer
-                renderKeyboardRows()
-                wrapper.addView(kbContainer)
-
-                viewportContainer.addView(wrapper)
-                if (isEmojiPickerOpen && isMediaSearchTyping) {
-                    renderMediaSearchStripResults()
-                } else if (isFilterMode) {
-                    renderSearchResults()
-                }
-                renderClipChips()
-            }
         }
 
+        val panelHost = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            setBackgroundColor(colorBg)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+        viewportPanelHost = panelHost
+        viewportContainer.addView(panelHost)
+
+        if (isSettingsOpen) {
+            // 3. Settings Interface Panel
+            panelHost.addView(buildSettingsPanel(), FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+        } else if (isClipboardPanelOpen) {
+            // 3B. Compact Expandable Saved-Clipboard / Pinned Panel
+            panelHost.addView(buildClipboardPanel(), FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+        } else if (isEmojiPickerOpen && !isMediaSearchTyping) {
+            // 3C. Unified 3-Mode Native Media Keyboard (Emoji | Stickers | Kaomoji)
+            panelHost.addView(buildMediaPickerPanel(), FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+            if (isFilterMode) {
+                renderSearchResults()
+            }
+            renderClipChips()
+        } else {
+            // 4. Approved 4-row Ergonomic QWERTY / Numeric Keyboard Container
+            val wrapper = buildKeyboardPanelWrapper()
+            panelHost.addView(wrapper, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+            if (isEmojiPickerOpen && isMediaSearchTyping) {
+                renderMediaSearchStripResults()
+            } else if (isFilterMode) {
+                renderSearchResults()
+            }
+            renderClipChips()
+        }
+
+        enforceCanonicalImeDimensions()
         // Preserve any active Split/Merge floating Undo/Redo overlay above rebuilt content
         undoRedoHost?.bringToFront()
     }
@@ -3502,11 +3883,25 @@ class ClipMaxImeService : InputMethodService() {
     // =========================================================================
     // 4. ERGONOMIC 4-ROW QWERTY / NUMERIC / SYMBOL KEYBOARD
     // =========================================================================
-    private fun computeCurrentViewportSpec(): KeyboardLayoutSpec.ViewportSpecDp {
+    private fun resolveReliableScreenMetricsDp(): Pair<Float, Boolean> {
         val dm = resources.displayMetrics
         val density = dm.density.coerceAtLeast(1f)
-        val screenHeightDp = dm.heightPixels / density
         val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val displayHeightPx = dm.heightPixels
+        val maxWindowHeightPx = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            runCatching { getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds?.height() ?: 0 }
+                .getOrDefault(0)
+        } else {
+            0
+        }
+        val effectiveHeightPx = maxOf(displayHeightPx, maxWindowHeightPx)
+        val configScreenHDp = resources.configuration.screenHeightDp.takeIf { it > 0 }?.toFloat() ?: 0f
+        val screenHeightDp = maxOf(effectiveHeightPx / density, configScreenHDp).coerceAtLeast(240f)
+        return screenHeightDp to isLandscape
+    }
+
+    private fun computeCurrentViewportSpec(): KeyboardLayoutSpec.ViewportSpecDp {
+        val (screenHeightDp, isLandscape) = resolveReliableScreenMetricsDp()
         val heightPref = currentHeightPref()
         val isExpandedMediaView = isEmojiPickerOpen && !isMediaSearchTyping &&
             !isSettingsOpen && !isClipboardPanelOpen
@@ -3525,19 +3920,72 @@ class ClipMaxImeService : InputMethodService() {
         }
     }
 
-    private fun applyCanonicalViewportHeightInPlace() {
+    private fun enforceCanonicalImeDimensions() {
         val viewport = computeCurrentViewportSpec()
-        val host = mainViewportFrame ?: return
-        val lp = host.layoutParams ?: return
-        lp.height = dp(viewport.mainPanelHeightDp).toInt()
-        host.layoutParams = lp
+        val toolbarPx = dp(viewport.toolbarHeightDp).toInt()
+        val mainPanelPx = dp(viewport.mainPanelHeightDp).toInt()
+        val totalSurfacePx = toolbarPx + mainPanelPx
+
+        val toolbar = toolbarContainer
+        if (toolbar != null) {
+            val lp = toolbar.layoutParams
+            if (lp != null && lp.height != toolbarPx) {
+                lp.height = toolbarPx
+                toolbar.layoutParams = lp
+            }
+        }
+
+        val host = mainViewportFrame
+        if (host != null) {
+            if (host.minimumHeight != mainPanelPx) {
+                host.minimumHeight = mainPanelPx
+            }
+            val lp = host.layoutParams
+            if (lp != null && lp.height != mainPanelPx) {
+                lp.height = mainPanelPx
+                host.layoutParams = lp
+            }
+        }
+
+        val surface = imeSurfaceFrame
+        if (surface != null) {
+            if (surface.minimumHeight != totalSurfacePx) {
+                surface.minimumHeight = totalSurfacePx
+            }
+            val lp = surface.layoutParams
+            if (lp != null && lp.height != totalSurfacePx) {
+                lp.height = totalSurfacePx
+                surface.layoutParams = lp
+            }
+        }
+
+        val root = imeRootFrame
+        if (root != null) {
+            val attachedInsets = root.rootWindowInsets ?: window?.window?.decorView?.rootWindowInsets
+            if (attachedInsets != null) {
+                updateWindowInsets(attachedInsets)
+            } else {
+                val expectedBottom = resolveInitialBottomInsetPx()
+                if (root.paddingBottom != expectedBottom) {
+                    root.setPadding(0, 0, 0, expectedBottom)
+                }
+            }
+            val expectedRootMinH = totalSurfacePx + root.paddingBottom
+            if (root.minimumHeight != expectedRootMinH) {
+                root.minimumHeight = expectedRootMinH
+            }
+        }
+    }
+
+    private fun applyCanonicalViewportHeightInPlace() {
+        enforceCanonicalImeDimensions()
+        if (!isSettingsOpen && !isClipboardPanelOpen && !isEmojiPickerOpen && keyboardRowsContainer != null) {
+            renderKeyboardRowsIfNeeded()
+        }
     }
 
     private fun refreshKeyboardGeometry(): KeyboardLayoutSpec.GeometryDp {
-        val dm = resources.displayMetrics
-        val density = dm.density.coerceAtLeast(1f)
-        val screenHeightDp = dm.heightPixels / density
-        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val (screenHeightDp, isLandscape) = resolveReliableScreenMetricsDp()
         val heightPref = currentHeightPref()
         val geom = KeyboardLayoutSpec.computeGeometryDp(
             heightPref = heightPref,
@@ -3614,10 +4062,8 @@ class ClipMaxImeService : InputMethodService() {
     }
 
     private fun currentKeyboardRowsSignature(): String {
-        val dm = resources.displayMetrics
-        val density = dm.density.coerceAtLeast(1f)
-        val screenHeightDp = (dm.heightPixels / density).toInt()
-        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val (screenHeightDpF, isLandscape) = resolveReliableScreenMetricsDp()
+        val screenHeightDp = screenHeightDpF.toInt()
         return ImeInputPipeline.ViewSignatureSpec.keyboardRowsSignature(
             language = keyboardLanguage,
             mode = keyboardMode,
@@ -3650,7 +4096,12 @@ class ClipMaxImeService : InputMethodService() {
         dismissLanguagePopup()
         container.removeAllViews()
         container.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        activeKeyboardTouchTargets.clear()
         letterKeyViews.clear()
+        shiftButton = null
+        shiftImageView = null
+        activeShiftLayer = null
+        lastShiftUiSig = ""
         enterKeyView = null
         enterKeyImageView = null
         val geom = refreshKeyboardGeometry()
@@ -3999,8 +4450,7 @@ class ClipMaxImeService : InputMethodService() {
                 val ch = spec.commitChar ?: spec.label
                 attachKeyTouchFeedback(
                     keyView = this,
-                    onCommit = { handleGenericCharPress(ch) },
-                    previewChar = { spec.label }
+                    onCommit = { handleGenericCharPress(ch) }
                 )
             }
             addView(segment, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -4066,13 +4516,13 @@ class ClipMaxImeService : InputMethodService() {
                     keyView = this,
                     primaryChar = ch,
                     variants = arabicAlt,
-                    preselectFirstOnTimeout = true
+                    preselectFirstOnTimeout = true,
+                    showPreview = false
                 )
             } else {
                 attachKeyTouchFeedback(
                     keyView = this,
-                    onCommit = { handleGenericCharPress(ch) },
-                    previewChar = { spec.label }
+                    onCommit = { handleGenericCharPress(ch) }
                 )
             }
         }
@@ -4092,8 +4542,7 @@ class ClipMaxImeService : InputMethodService() {
             val ch = spec.commitChar ?: spec.label
             attachKeyTouchFeedback(
                 keyView = this,
-                onCommit = { handleGenericCharPress(ch) },
-                previewChar = { spec.label }
+                onCommit = { handleGenericCharPress(ch) }
             )
         }
     }
@@ -4738,10 +5187,7 @@ class ClipMaxImeService : InputMethodService() {
                     mediaSearchQuery = ""
                     renderFullImeView()
                 } else {
-                    isEmojiPickerOpen = false
-                    isMediaSearchTyping = false
-                    isStickerPackManagerOpen = false
-                    renderFullImeView()
+                    closeEmojiPickerSmoothly()
                 }
             }
         }
@@ -4892,6 +5338,9 @@ class ClipMaxImeService : InputMethodService() {
                             addView(iv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
                             setOnClickListener {
                                 dismissEmojiRemoveOverlay()
+                                for (idxToReady in 0..tabIdx) {
+                                    ensureEmojiSectionPopulated(idxToReady)
+                                }
                                 val targetView = emojiSectionViews.getOrNull(tabIdx)
                                 val targetY = targetView?.top ?: 0
                                 selectedEmojiCategoryIdx = emojiScrollTabController.onTabSelected(
@@ -4900,10 +5349,17 @@ class ClipMaxImeService : InputMethodService() {
                                     nowMs = SystemClock.elapsedRealtime()
                                 )
                                 updateEmojiCategoryTabsUI()
-                                if (targetView != null) {
-                                    emojiScrollView?.smoothScrollTo(0, targetY)
+                                val scroll = emojiScrollView
+                                if (scroll != null && targetView != null) {
+                                    scroll.post {
+                                        if (!serviceDestroyed && targetView.isAttachedToWindow) {
+                                            val exactY = targetView.top
+                                            emojiScrollTabController.onTabSelected(tabIdx, exactY, SystemClock.elapsedRealtime())
+                                            scroll.smoothScrollTo(0, exactY)
+                                        }
+                                    }
                                 } else {
-                                    emojiScrollView?.scrollTo(0, 0)
+                                    scroll?.scrollTo(0, 0)
                                 }
                             }
                         }
@@ -5154,11 +5610,8 @@ class ClipMaxImeService : InputMethodService() {
             setOnClickListener {
                 dismissPasteUndoCapsule()
                 dismissEmojiRemoveOverlay()
-                isEmojiPickerOpen = false
-                isMediaSearchTyping = false
-                isStickerPackManagerOpen = false
                 modeController.toAlpha()
-                renderFullImeView()
+                closeEmojiPickerSmoothly()
             }
         }
         bottomBar.addView(abcBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ctrlH).apply {
@@ -5488,14 +5941,26 @@ class ClipMaxImeService : InputMethodService() {
         }
     }
 
+    private fun ensureEmojiSectionPopulated(sectionIdx: Int) {
+        if (sectionIdx !in emojiSectionViews.indices || sectionIdx !in emojiSectionPopulated.indices) return
+        if (emojiSectionPopulated[sectionIdx]) return
+        emojiSectionPopulated[sectionIdx] = true
+        val sectionContainer = emojiSectionViews[sectionIdx]
+        val (cols, cellH, rowGap) = emojiGridMetrics()
+        populateEmojiSectionContent(sectionContainer, sectionIdx, cols, cellH, rowGap)
+    }
+
     private fun populateEmojiGrid() {
         val grid = emojiGridContainer ?: return
         grid.removeAllViews()
         emojiSectionViews.clear()
         emojiRecentSectionContainer = null
 
-        val (cols, cellH, rowGap) = emojiGridMetrics()
         val totalSections = 1 + EmojiCatalog.CATEGORIES.size
+        emojiSectionPopulated = BooleanArray(totalSections)
+        val gen = ++emojiPopulateGen
+        val viewportGen = mediaViewportGen
+
         for (sectionIdx in 0 until totalSections) {
             val sectionContainer = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -5507,8 +5972,34 @@ class ClipMaxImeService : InputMethodService() {
                 emojiRecentSectionContainer = sectionContainer
             }
             emojiSectionViews.add(sectionContainer)
-            populateEmojiSectionContent(sectionContainer, sectionIdx, cols, cellH, rowGap)
             grid.addView(sectionContainer)
+        }
+
+        // Populate Recent + first visible category immediately for zero-lag opening,
+        // and stage offscreen categories across the next two choreography frames.
+        for (idx in 0..minOf(1, totalSections - 1)) {
+            ensureEmojiSectionPopulated(idx)
+        }
+
+        if (totalSections > 2) {
+            main.post {
+                if (serviceDestroyed || gen != emojiPopulateGen || viewportGen != mediaViewportGen || !grid.isAttachedToWindow) {
+                    return@post
+                }
+                for (idx in 2..minOf(5, totalSections - 1)) {
+                    ensureEmojiSectionPopulated(idx)
+                }
+                if (totalSections > 6) {
+                    main.postDelayed({
+                        if (serviceDestroyed || gen != emojiPopulateGen || viewportGen != mediaViewportGen || !grid.isAttachedToWindow) {
+                            return@postDelayed
+                        }
+                        for (idx in 6 until totalSections) {
+                            ensureEmojiSectionPopulated(idx)
+                        }
+                    }, 16L)
+                }
+            }
         }
     }
 
@@ -6668,6 +7159,10 @@ class ClipMaxImeService : InputMethodService() {
     }
 
     private fun showKeyPreview(keyView: View, char: String) {
+        if (!KeyboardLayoutSpec.shouldShowKeyPreviewPopup(keyboardMode)) {
+            hideKeyPreview()
+            return
+        }
         val root = imeRootFrame ?: return
         val popup = keyPopupView ?: return
         val tv = keyPopupText ?: return
@@ -6710,44 +7205,86 @@ class ClipMaxImeService : InputMethodService() {
         keyPopupView?.visibility = View.GONE
     }
 
+    private fun registerKeyboardTouchTarget(keyView: View) {
+        activeKeyboardTouchTargets.add(keyView)
+    }
+
+    private fun isPointInKeyTouchSlop(v: View, x: Float, y: Float): Boolean =
+        x >= -dp(18) && x <= v.width + dp(18) && y >= -dp(26) && y <= v.height + dp(18)
+
     private fun attachKeyTouchFeedback(keyView: View, onCommit: () -> Unit, previewChar: (() -> String)? = null) {
+        registerKeyboardTouchTarget(keyView)
+        var activePointerId = MotionEvent.INVALID_POINTER_ID
+        var trackingTouch = false
         keyView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit
             override fun onViewDetachedFromWindow(v: View) {
+                trackingTouch = false
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 v.isPressed = false
                 hideKeyPreview()
             }
         })
         keyView.setOnTouchListener { v, event ->
-            when (event.action) {
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    activePointerId = event.getPointerId(0)
+                    trackingTouch = true
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
                     v.isPressed = true
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    if (previewChar != null) {
+                    if (previewChar != null && KeyboardLayoutSpec.shouldShowKeyPreviewPopup(keyboardMode)) {
                         showKeyPreview(v, previewChar())
                     }
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val x = event.x
-                    val y = event.y
-                    val inside = x >= -dp(12) && x <= v.width + dp(12) && y >= -dp(24) && y <= v.height + dp(12)
-                    if (!inside) {
+                    if (!trackingTouch) return@setOnTouchListener false
+                    val idx = event.findPointerIndex(activePointerId)
+                    if (idx < 0) return@setOnTouchListener true
+                    val inside = isPointInKeyTouchSlop(v, event.getX(idx), event.getY(idx))
+                    if (inside != v.isPressed) {
+                        v.isPressed = inside
+                        if (inside && previewChar != null && KeyboardLayoutSpec.shouldShowKeyPreviewPopup(keyboardMode)) {
+                            showKeyPreview(v, previewChar())
+                        } else if (!inside) {
+                            hideKeyPreview()
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (!trackingTouch) return@setOnTouchListener false
+                    val actionIdx = event.actionIndex
+                    if (event.getPointerId(actionIdx) == activePointerId) {
+                        val inside = isPointInKeyTouchSlop(v, event.getX(actionIdx), event.getY(actionIdx))
+                        val shouldCommit = v.isPressed || inside
+                        trackingTouch = false
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
                         v.isPressed = false
                         hideKeyPreview()
+                        if (shouldCommit) {
+                            onCommit()
+                        }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    val wasPressed = v.isPressed
+                    val idx = event.findPointerIndex(activePointerId).takeIf { it >= 0 } ?: 0
+                    val inside = isPointInKeyTouchSlop(v, event.getX(idx), event.getY(idx))
+                    val shouldCommit = trackingTouch && (v.isPressed || inside)
+                    trackingTouch = false
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
                     v.isPressed = false
                     hideKeyPreview()
-                    if (wasPressed) {
+                    if (shouldCommit) {
                         onCommit()
                     }
                     true
                 }
                 MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_OUTSIDE -> {
+                    trackingTouch = false
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
                     v.isPressed = false
                     hideKeyPreview()
                     true
@@ -6762,10 +7299,12 @@ class ClipMaxImeService : InputMethodService() {
         primaryChar: String,
         longPressChar: String
     ) {
+        registerKeyboardTouchTarget(keyView)
         val controller = KeyboardLayoutSpec.LongPressKeyController()
         val thresholdMs = ViewConfiguration.getLongPressTimeout().toLong().coerceIn(320L, 420L)
         var touchSessionGeneration = 0
         var activeTask: Runnable? = null
+        var activePointerId = MotionEvent.INVALID_POINTER_ID
 
         fun cancelPendingLongPress() {
             touchSessionGeneration++
@@ -6778,15 +7317,18 @@ class ClipMaxImeService : InputMethodService() {
             override fun onViewDetachedFromWindow(v: View) {
                 cancelPendingLongPress()
                 controller.onCancel()
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 v.isPressed = false
                 hideKeyPreview()
             }
         })
 
         keyView.setOnTouchListener { v, event ->
-            when (event.action) {
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     cancelPendingLongPress()
+                    activePointerId = event.getPointerId(0)
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
                     val gen = touchSessionGeneration
                     controller.onDown()
                     v.isPressed = true
@@ -6810,9 +7352,9 @@ class ClipMaxImeService : InputMethodService() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val x = event.x
-                    val y = event.y
-                    val inside = x >= -dp(12) && x <= v.width + dp(12) && y >= -dp(24) && y <= v.height + dp(12)
+                    val idx = event.findPointerIndex(activePointerId)
+                    if (idx < 0) return@setOnTouchListener true
+                    val inside = isPointInKeyTouchSlop(v, event.getX(idx), event.getY(idx))
                     if (!inside && controller.onMove(insideBounds = false)) {
                         cancelPendingLongPress()
                         v.isPressed = false
@@ -6820,8 +7362,21 @@ class ClipMaxImeService : InputMethodService() {
                     }
                     true
                 }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (event.getPointerId(event.actionIndex) == activePointerId) {
+                        cancelPendingLongPress()
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                        v.isPressed = false
+                        hideKeyPreview()
+                        if (controller.onUp()) {
+                            handleLetterPress(primaryChar)
+                        }
+                    }
+                    true
+                }
                 MotionEvent.ACTION_UP -> {
                     cancelPendingLongPress()
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
                     v.isPressed = false
                     hideKeyPreview()
                     if (controller.onUp()) {
@@ -6832,6 +7387,7 @@ class ClipMaxImeService : InputMethodService() {
                 MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_OUTSIDE -> {
                     cancelPendingLongPress()
                     controller.onCancel()
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
                     v.isPressed = false
                     hideKeyPreview()
                     true
@@ -6874,7 +7430,11 @@ class ClipMaxImeService : InputMethodService() {
         )
     }
 
-    private fun createCommaEmojiKey(commaChar: String = ","): View = FrameLayout(this).apply {
+    private fun createCommaEmojiKey(
+        commaChar: String = ",",
+        showPreview: Boolean = KeyboardLayoutSpec.shouldShowKeyPreviewPopup(keyboardMode)
+    ): View = FrameLayout(this).apply {
+        registerKeyboardTouchTarget(this)
         background = roundedRipple(colorKeyBg, keyCornerRadiusPx(), colorKeyBorder)
         contentDescription = AppUiStrings.commaEmojiA11y(keyboardLanguage)
 
@@ -6901,6 +7461,7 @@ class ClipMaxImeService : InputMethodService() {
         val thresholdMs = ViewConfiguration.getLongPressTimeout().toLong().coerceIn(320L, 420L)
         var touchSessionGeneration = 0
         var activeTask: Runnable? = null
+        var activePointerId = MotionEvent.INVALID_POINTER_ID
 
         fun cancelPendingLongPress() {
             touchSessionGeneration++
@@ -6913,33 +7474,34 @@ class ClipMaxImeService : InputMethodService() {
             override fun onViewDetachedFromWindow(v: View) {
                 cancelPendingLongPress()
                 controller.onCancel()
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 v.isPressed = false
                 hideKeyPreview()
             }
         })
 
         setOnTouchListener { v, event ->
-            when (event.action) {
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     cancelPendingLongPress()
+                    activePointerId = event.getPointerId(0)
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
                     val gen = touchSessionGeneration
                     controller.onDown()
                     v.isPressed = true
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    showKeyPreview(v, commaChar)
+                    if (showPreview && KeyboardLayoutSpec.shouldShowKeyPreviewPopup(keyboardMode)) {
+                        showKeyPreview(v, commaChar)
+                    }
                     val task = Runnable {
                         if (gen != touchSessionGeneration || serviceDestroyed || !v.isAttachedToWindow) return@Runnable
                         if (controller.onLongPressTimeout()) {
                             v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                             hideKeyPreview()
+                            v.isPressed = false
                             dismissPasteUndoCapsule()
                             shiftStateMachine.resetDoubleTapTimer()
-                            isEmojiPickerOpen = true
-                            isMediaSearchTyping = false
-                            isStickerPackManagerOpen = false
-                            isClipboardPanelOpen = false
-                            isSettingsOpen = false
-                            renderFullImeView()
+                            openEmojiPickerSmoothly()
                         }
                     }
                     activeTask = task
@@ -6947,9 +7509,9 @@ class ClipMaxImeService : InputMethodService() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val x = event.x
-                    val y = event.y
-                    val inside = x >= -dp(12) && x <= v.width + dp(12) && y >= -dp(24) && y <= v.height + dp(12)
+                    val idx = event.findPointerIndex(activePointerId)
+                    if (idx < 0) return@setOnTouchListener true
+                    val inside = isPointInKeyTouchSlop(v, event.getX(idx), event.getY(idx))
                     if (!inside && controller.onMove(insideBounds = false)) {
                         cancelPendingLongPress()
                         v.isPressed = false
@@ -6957,8 +7519,21 @@ class ClipMaxImeService : InputMethodService() {
                     }
                     true
                 }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (event.getPointerId(event.actionIndex) == activePointerId) {
+                        cancelPendingLongPress()
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                        v.isPressed = false
+                        hideKeyPreview()
+                        if (controller.onUp()) {
+                            handleGenericCharPress(commaChar)
+                        }
+                    }
+                    true
+                }
                 MotionEvent.ACTION_UP -> {
                     cancelPendingLongPress()
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
                     v.isPressed = false
                     hideKeyPreview()
                     if (controller.onUp()) {
@@ -6969,6 +7544,7 @@ class ClipMaxImeService : InputMethodService() {
                 MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_OUTSIDE -> {
                     cancelPendingLongPress()
                     controller.onCancel()
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
                     v.isPressed = false
                     hideKeyPreview()
                     true
@@ -6978,7 +7554,11 @@ class ClipMaxImeService : InputMethodService() {
         }
     }
 
-    private fun createArabicKey(primary: String, hintDigit: String?): View = FrameLayout(this).apply {
+    private fun createArabicKey(
+        primary: String,
+        hintDigit: String?,
+        showPreview: Boolean = KeyboardLayoutSpec.shouldShowKeyPreviewPopup(keyboardMode)
+    ): View = FrameLayout(this).apply {
         background = roundedRipple(colorKeyBg, keyCornerRadiusPx(), colorKeyBorder)
 
         val isLetter = primary.length == 1 && primary[0].isLetter()
@@ -7012,7 +7592,8 @@ class ClipMaxImeService : InputMethodService() {
                 keyView = this,
                 primaryChar = primary,
                 variants = variants,
-                preselectFirstOnTimeout = (hintDigit != null || variants.size == 1)
+                preselectFirstOnTimeout = (hintDigit != null || variants.size == 1),
+                showPreview = showPreview
             )
         } else {
             attachKeyTouchFeedback(
@@ -7020,12 +7601,14 @@ class ClipMaxImeService : InputMethodService() {
                 onCommit = {
                     if (isLetter) handleLetterPress(primary) else handleGenericCharPress(primary)
                 },
-                previewChar = { primary }
+                previewChar = if (showPreview) ({ primary }) else null
             )
         }
     }
 
-    private fun createArabicPeriodKey(): View = FrameLayout(this).apply {
+    private fun createArabicPeriodKey(
+        showPreview: Boolean = KeyboardLayoutSpec.shouldShowKeyPreviewPopup(keyboardMode)
+    ): View = FrameLayout(this).apply {
         background = roundedRipple(colorKeyBg, keyCornerRadiusPx(), colorKeyBorder)
         contentDescription = AppUiStrings.arabicPeriodA11y(keyboardLanguage)
 
@@ -7054,7 +7637,8 @@ class ClipMaxImeService : InputMethodService() {
             keyView = this,
             primaryChar = ".",
             variants = KeyboardLayoutSpec.ARABIC_PERIOD_VARIANTS,
-            preselectFirstOnTimeout = false
+            preselectFirstOnTimeout = false,
+            showPreview = showPreview
         )
     }
 
@@ -7201,14 +7785,17 @@ class ClipMaxImeService : InputMethodService() {
         keyView: View,
         primaryChar: String,
         variants: List<String>,
-        preselectFirstOnTimeout: Boolean
+        preselectFirstOnTimeout: Boolean,
+        showPreview: Boolean = KeyboardLayoutSpec.shouldShowKeyPreviewPopup(keyboardMode)
     ) {
+        registerKeyboardTouchTarget(keyView)
         val controller = KeyboardLayoutSpec.LongPressKeyController()
         val thresholdMs = ViewConfiguration.getLongPressTimeout().toLong().coerceIn(320L, 420L)
         var popupChips: List<Pair<View, String>> = emptyList()
         var selectedVariantIdx = -1
         var touchSessionGeneration = 0
         var activeTask: Runnable? = null
+        var activePointerId = MotionEvent.INVALID_POINTER_ID
 
         fun cancelPendingLongPress() {
             touchSessionGeneration++
@@ -7221,6 +7808,7 @@ class ClipMaxImeService : InputMethodService() {
             override fun onViewDetachedFromWindow(v: View) {
                 cancelPendingLongPress()
                 controller.onCancel()
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 v.isPressed = false
                 hideKeyPreview()
                 dismissVariantPopup()
@@ -7233,6 +7821,8 @@ class ClipMaxImeService : InputMethodService() {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     cancelPendingLongPress()
+                    activePointerId = event.getPointerId(0)
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
                     val gen = touchSessionGeneration
                     dismissVariantPopup()
                     popupChips = emptyList()
@@ -7240,7 +7830,9 @@ class ClipMaxImeService : InputMethodService() {
                     controller.onDown()
                     v.isPressed = true
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    showKeyPreview(v, primaryChar)
+                    if (showPreview && KeyboardLayoutSpec.shouldShowKeyPreviewPopup(keyboardMode)) {
+                        showKeyPreview(v, primaryChar)
+                    }
                     val task = Runnable {
                         if (gen != touchSessionGeneration || serviceDestroyed || !v.isAttachedToWindow) return@Runnable
                         if (controller.onLongPressTimeout()) {
@@ -7284,9 +7876,9 @@ class ClipMaxImeService : InputMethodService() {
                         }
                         true
                     } else {
-                        val x = event.x
-                        val y = event.y
-                        val inside = x >= -dp(12) && x <= v.width + dp(12) && y >= -dp(24) && y <= v.height + dp(12)
+                        val idx = event.findPointerIndex(activePointerId)
+                        if (idx < 0) return@setOnTouchListener true
+                        val inside = isPointInKeyTouchSlop(v, event.getX(idx), event.getY(idx))
                         if (!inside && controller.onMove(insideBounds = false)) {
                             cancelPendingLongPress()
                             v.isPressed = false
@@ -7295,8 +7887,31 @@ class ClipMaxImeService : InputMethodService() {
                         true
                     }
                 }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (event.getPointerId(event.actionIndex) == activePointerId) {
+                        cancelPendingLongPress()
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                        v.isPressed = false
+                        hideKeyPreview()
+                        if (controller.onUp()) {
+                            commitArabicToken(primaryChar)
+                        } else if (popupChips.isNotEmpty()) {
+                            val chosen = popupChips.getOrNull(selectedVariantIdx)?.second
+                            if (chosen != null) {
+                                commitArabicToken(chosen)
+                                dismissVariantPopup()
+                            } else {
+                                variantPopupInteractiveTapMode = true
+                            }
+                            popupChips = emptyList()
+                            selectedVariantIdx = -1
+                        }
+                    }
+                    true
+                }
                 MotionEvent.ACTION_UP -> {
                     cancelPendingLongPress()
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
                     v.isPressed = false
                     hideKeyPreview()
                     if (controller.onUp()) {
@@ -7318,6 +7933,7 @@ class ClipMaxImeService : InputMethodService() {
                 MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_OUTSIDE -> {
                     cancelPendingLongPress()
                     controller.onCancel()
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
                     v.isPressed = false
                     hideKeyPreview()
                     dismissVariantPopup()
@@ -7330,7 +7946,10 @@ class ClipMaxImeService : InputMethodService() {
         }
     }
 
-    private fun createStandardKey(char: String): View = FrameLayout(this).apply {
+    private fun createStandardKey(
+        char: String,
+        showPreview: Boolean = KeyboardLayoutSpec.shouldShowKeyPreviewPopup(keyboardMode)
+    ): View = FrameLayout(this).apply {
         background = roundedRipple(colorKeyBg, keyCornerRadiusPx(), colorKeyBorder)
 
         val isLetter = char.length == 1 && char[0].isLetter()
@@ -7353,12 +7972,16 @@ class ClipMaxImeService : InputMethodService() {
                     handleGenericCharPress(char)
                 }
             },
-            previewChar = {
-                if (isLetter) {
-                    if (shiftState == 0) char.lowercase(Locale.ROOT) else char.uppercase(Locale.ROOT)
-                } else {
-                    char
+            previewChar = if (showPreview) {
+                {
+                    if (isLetter) {
+                        if (shiftState == 0) char.lowercase(Locale.ROOT) else char.uppercase(Locale.ROOT)
+                    } else {
+                        char
+                    }
                 }
+            } else {
+                null
             }
         )
     }
@@ -7385,7 +8008,11 @@ class ClipMaxImeService : InputMethodService() {
             else -> Triple(colorModBg, colorModText, IconType.SHIFT)
         }
         val strokeCol = if (shiftState == 1) colorAccent else colorKeyBorder
-        background = roundedRipple(bgCol, keyCornerRadiusPx(), strokeCol)
+        val layer = roundedDrawable(bgCol, keyCornerRadiusPx(), strokeCol)
+        val ripple = roundedRippleWithContent(layer, keyCornerRadiusPx())
+        activeShiftLayer = layer
+        lastShiftUiSig = "${shiftState}|${computeThemeStateKey()}"
+        background = ripple
 
         val iv = createIconView(IconDrawable(iconType, fgCol, 18f))
         shiftImageView = iv
@@ -7543,6 +8170,7 @@ class ClipMaxImeService : InputMethodService() {
     }
 
     private fun createSpaceKey(): View = FrameLayout(this).apply {
+        registerKeyboardTouchTarget(this)
         background = roundedRipple(colorKeyBg, keyCornerRadiusPx(), colorKeyBorder)
         val uiSpec = KeyboardLayoutSpec.languageUiSpec(keyboardLanguage)
         contentDescription = AppUiStrings.spaceKeyFullA11y(keyboardLanguage, uiSpec.spacebarLabel)
@@ -7559,6 +8187,7 @@ class ClipMaxImeService : InputMethodService() {
         val thresholdMs = ViewConfiguration.getLongPressTimeout().toLong().coerceIn(320L, 420L)
         var touchSessionGeneration = 0
         var activeTask: Runnable? = null
+        var activePointerId = MotionEvent.INVALID_POINTER_ID
 
         fun cancelPendingLongPress() {
             touchSessionGeneration++
@@ -7571,14 +8200,17 @@ class ClipMaxImeService : InputMethodService() {
             override fun onViewDetachedFromWindow(v: View) {
                 cancelPendingLongPress()
                 controller.onCancel()
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 v.isPressed = false
             }
         })
 
         setOnTouchListener { v, event ->
-            when (event.action) {
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     cancelPendingLongPress()
+                    activePointerId = event.getPointerId(0)
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
                     val gen = touchSessionGeneration
                     controller.onDown()
                     v.isPressed = true
@@ -7596,17 +8228,29 @@ class ClipMaxImeService : InputMethodService() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val x = event.x
-                    val y = event.y
-                    val inside = x >= -dp(12) && x <= v.width + dp(12) && y >= -dp(24) && y <= v.height + dp(12)
+                    val idx = event.findPointerIndex(activePointerId)
+                    if (idx < 0) return@setOnTouchListener true
+                    val inside = isPointInKeyTouchSlop(v, event.getX(idx), event.getY(idx))
                     if (!inside && controller.onMove(insideBounds = false)) {
                         cancelPendingLongPress()
                         v.isPressed = false
                     }
                     true
                 }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (event.getPointerId(event.actionIndex) == activePointerId) {
+                        cancelPendingLongPress()
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                        v.isPressed = false
+                        if (controller.onUp()) {
+                            handleSpacePress()
+                        }
+                    }
+                    true
+                }
                 MotionEvent.ACTION_UP -> {
                     cancelPendingLongPress()
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
                     v.isPressed = false
                     if (controller.onUp()) {
                         handleSpacePress()
@@ -7616,6 +8260,7 @@ class ClipMaxImeService : InputMethodService() {
                 MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_OUTSIDE -> {
                     cancelPendingLongPress()
                     controller.onCancel()
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
                     v.isPressed = false
                     true
                 }
@@ -7847,6 +8492,9 @@ class ClipMaxImeService : InputMethodService() {
     }
 
     private fun updateShiftUI() {
+        val nextSig = "${shiftState}|${computeThemeStateKey()}"
+        if (nextSig == lastShiftUiSig) return
+        lastShiftUiSig = nextSig
         for ((tv, baseChar) in letterKeyViews) {
             tv.text = if (shiftState == 0) baseChar.lowercase(Locale.ROOT) else baseChar.uppercase(Locale.ROOT)
         }
@@ -7857,7 +8505,16 @@ class ClipMaxImeService : InputMethodService() {
             else -> Triple(colorModBg, colorModText, IconType.SHIFT)
         }
         val strokeCol = if (shiftState == 1) colorAccent else colorKeyBorder
-        btn.background = roundedRipple(bgCol, keyCornerRadiusPx(), strokeCol)
+        val layer = activeShiftLayer
+        if (layer != null && btn.background is RippleDrawable) {
+            layer.setColor(bgCol)
+            layer.setStroke(dp(1), strokeCol)
+            layer.invalidateSelf()
+        } else {
+            val fresh = roundedDrawable(bgCol, keyCornerRadiusPx(), strokeCol)
+            activeShiftLayer = fresh
+            btn.background = roundedRippleWithContent(fresh, keyCornerRadiusPx())
+        }
         shiftImageView?.setImageDrawable(IconDrawable(iconType, fgCol, 18f))
     }
 
@@ -7868,8 +8525,12 @@ class ClipMaxImeService : InputMethodService() {
     }
 
     private fun setupBackspaceRepeat(view: View) {
+        if (keyboardRowsContainer != null) {
+            registerKeyboardTouchTarget(view)
+        }
         var repeatGen = 0
         var activeRepeat: Runnable? = null
+        var activePointerId = MotionEvent.INVALID_POINTER_ID
 
         fun stopRepeat() {
             repeatGen++
@@ -7881,14 +8542,17 @@ class ClipMaxImeService : InputMethodService() {
             override fun onViewAttachedToWindow(v: View) = Unit
             override fun onViewDetachedFromWindow(v: View) {
                 stopRepeat()
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 v.isPressed = false
             }
         })
 
         view.setOnTouchListener { v, event ->
-            when (event.action) {
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     stopRepeat()
+                    activePointerId = event.getPointerId(0)
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
                     val gen = repeatGen
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     handleBackspace()
@@ -7905,8 +8569,26 @@ class ClipMaxImeService : InputMethodService() {
                     v.isPressed = true
                     true
                 }
+                MotionEvent.ACTION_MOVE -> {
+                    val idx = event.findPointerIndex(activePointerId)
+                    if (idx < 0) return@setOnTouchListener true
+                    if (!isPointInKeyTouchSlop(v, event.getX(idx), event.getY(idx))) {
+                        stopRepeat()
+                        v.isPressed = false
+                    }
+                    true
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (event.getPointerId(event.actionIndex) == activePointerId) {
+                        stopRepeat()
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                        v.isPressed = false
+                    }
+                    true
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_OUTSIDE -> {
                     stopRepeat()
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
                     v.isPressed = false
                     true
                 }
@@ -8431,7 +9113,13 @@ class ClipMaxImeService : InputMethodService() {
         }
         updateToolbarCenterVisibility()
         updateInsertionHistoryButtons()
+        enforceCanonicalImeDimensions()
         renderKeyboardRowsIfNeeded()
+        imeRootFrame?.let { root ->
+            if (!insetsAppliedThisWindowShow) {
+                root.requestApplyInsets()
+            }
+        }
         syncAutoCapitalization(
             preserveManualShift = manualShiftOverride,
             predictedBeforeText = shadowEditor.beforeText(48)
@@ -8644,6 +9332,7 @@ class ClipMaxImeService : InputMethodService() {
     }
 
     override fun onWindowHidden() {
+        cancelActivePanelTransition(completeEndState = true)
         hideKeyPreview()
         dismissLanguagePopup()
         dismissVariantPopup()
@@ -8680,14 +9369,18 @@ class ClipMaxImeService : InputMethodService() {
         dismissUndoRedoControl()
         exitMergeMode(refresh = false)
         super.onConfigurationChanged(newConfig)
+        insetsAppliedThisWindowShow = false
+        lastKnownBottomInsetPx = -1
         refreshCachedThemePalette()
         window?.window?.let { applySystemNavBarTheme(it) }
         if (imeRootFrame != null) {
             renderFullImeView()
+            imeRootFrame?.requestApplyInsets()
         }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        cancelActivePanelTransition(completeEndState = true)
         hideKeyPreview()
         dismissLanguagePopup()
         dismissVariantPopup()
@@ -8700,6 +9393,7 @@ class ClipMaxImeService : InputMethodService() {
     }
 
     override fun onFinishInput() {
+        cancelActivePanelTransition(completeEndState = true)
         dismissLanguagePopup()
         dismissVariantPopup()
         dismissContextMenu(animate = false)
@@ -9805,14 +10499,37 @@ class ClipMaxImeService : InputMethodService() {
     // =========================================================================
     // DRAWABLE & MEASUREMENT HELPERS
     // =========================================================================
-    private fun roundedDrawable(bgColor: Int, cornerRadiusPx: Float, strokeColor: Int = 0): GradientDrawable {
+    private fun roundedDrawable(
+        bgColor: Int,
+        cornerRadiusPx: Float,
+        strokeColor: Int = 0,
+        strokeWidthPx: Int = dp(1)
+    ): GradientDrawable {
         return GradientDrawable().apply {
             setColor(bgColor)
             cornerRadius = cornerRadiusPx
             if (strokeColor != 0) {
-                setStroke(dp(1), strokeColor)
+                setStroke(strokeWidthPx.coerceAtLeast(1), strokeColor)
             }
         }
+    }
+
+    private fun roundedRippleWithContent(
+        content: Drawable?,
+        cornerRadiusPx: Float,
+        rippleColor: Int = when {
+            isClassicTheme && isNightMode -> 0x332DD4BF
+            isClassicTheme -> 0x330D9488
+            isNightMode -> 0x24FFFFFF
+            else -> 0x1F202124
+        }
+    ): RippleDrawable {
+        val mask = roundedDrawable(0xFFFFFFFF.toInt(), cornerRadiusPx)
+        return RippleDrawable(
+            ColorStateList.valueOf(rippleColor),
+            content,
+            mask
+        )
     }
 
     private fun roundedRipple(
@@ -9831,12 +10548,7 @@ class ClipMaxImeService : InputMethodService() {
         } else {
             roundedDrawable(normalColor, cornerRadiusPx, strokeColor)
         }
-        val mask = roundedDrawable(0xFFFFFFFF.toInt(), cornerRadiusPx)
-        return RippleDrawable(
-            ColorStateList.valueOf(rippleColor),
-            content,
-            mask
-        )
+        return roundedRippleWithContent(content, cornerRadiusPx, rippleColor)
     }
 
     private fun dp(value: Float): Float = value * resources.displayMetrics.density

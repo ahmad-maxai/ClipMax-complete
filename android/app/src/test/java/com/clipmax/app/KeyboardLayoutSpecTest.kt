@@ -480,4 +480,77 @@ class KeyboardLayoutSpecTest {
         assertFalse(classicLight.isNightMode)
         assertNotEquals(sysLight.colorAccent, classicLight.colorAccent)
     }
+
+    @Test
+    fun testKeyPreviewPopupSuppressedInNumericSymbolAndNumpadModes() {
+        assertTrue(KeyboardLayoutSpec.shouldShowKeyPreviewPopup(KeyboardLayoutSpec.KeyboardMode.ALPHA))
+        assertFalse(KeyboardLayoutSpec.shouldShowKeyPreviewPopup(KeyboardLayoutSpec.KeyboardMode.SYMBOLS))
+        assertFalse(KeyboardLayoutSpec.shouldShowKeyPreviewPopup(KeyboardLayoutSpec.KeyboardMode.SYMBOLS_EXT))
+        assertFalse(KeyboardLayoutSpec.shouldShowKeyPreviewPopup(KeyboardLayoutSpec.KeyboardMode.NUMPAD))
+    }
+
+    @Test
+    fun testKeyPopupHairlineBorderVisibilityAndThickness() {
+        for (theme in listOf("system", "light", "dark", "graphite", "classic", "classic_light")) {
+            for (night in listOf(false, true)) {
+                val palette = KeyboardLayoutSpec.resolveThemePalette(theme, systemNightMode = night)
+                val border = KeyboardLayoutSpec.resolveKeyPopupBorderColor(palette)
+                val alpha = (border ushr 24) and 0xFF
+                assertTrue("Popup border alpha for $theme (night=$night) must stay subtle", alpha in 1..0x20)
+                assertNotEquals("Popup border must not use bright accent stroke", palette.colorAccent, border)
+            }
+        }
+
+        for (density in listOf(1.0f, 1.5f, 2.0f, 3.0f, 4.0f)) {
+            val strokePx = KeyboardLayoutSpec.resolveKeyPopupStrokeWidthPx(density)
+            assertTrue("Stroke width ($strokePx) must remain hairline 1..2px", strokePx in 1..2)
+            if (density >= 1.5f) {
+                assertTrue("Stroke width ($strokePx) must remain < 1dp at density=$density", strokePx < density)
+            }
+        }
+        assertEquals(1, KeyboardLayoutSpec.resolveKeyPopupStrokeWidthPx(0f))
+    }
+
+    @Test
+    fun testFindNearestKeyIndexRescuesInterKeyAndInterRowGapTaps() {
+        val boxes = listOf(
+            KeyboardLayoutSpec.KeyHitBox(left = 10, top = 10, right = 100, bottom = 100),   // Row 1 Key 0
+            KeyboardLayoutSpec.KeyHitBox(left = 110, top = 10, right = 200, bottom = 100),  // Row 1 Key 1 (10px gap)
+            KeyboardLayoutSpec.KeyHitBox(left = 10, top = 116, right = 100, bottom = 206),  // Row 2 Key 2 (16px row gap)
+            KeyboardLayoutSpec.KeyHitBox(left = 110, top = 116, right = 200, bottom = 206)  // Row 2 Key 3
+        )
+
+        // Exact interior hit
+        assertEquals(1, KeyboardLayoutSpec.findNearestKeyIndex(150f, 50f, boxes, maxDistancePx = 44f))
+
+        // Inter-key horizontal gap tap closer to left key (x=103 vs 100..110)
+        assertEquals(0, KeyboardLayoutSpec.findNearestKeyIndex(103f, 55f, boxes, maxDistancePx = 44f))
+
+        // Inter-key horizontal gap tap closer to right key (x=108 vs 100..110)
+        assertEquals(1, KeyboardLayoutSpec.findNearestKeyIndex(108f, 55f, boxes, maxDistancePx = 44f))
+
+        // Inter-row vertical gap tap closer to Row 2 Key 3 (y=112 vs 100..116)
+        assertEquals(3, KeyboardLayoutSpec.findNearestKeyIndex(140f, 112f, boxes, maxDistancePx = 44f))
+
+        // Far outside max tolerance returns -1
+        assertEquals(-1, KeyboardLayoutSpec.findNearestKeyIndex(400f, 400f, boxes, maxDistancePx = 44f))
+
+        // Empty key list returns -1 safely
+        assertEquals(-1, KeyboardLayoutSpec.findNearestKeyIndex(50f, 50f, emptyList(), maxDistancePx = 44f))
+    }
+
+    @Test
+    fun testMediaViewportSpecMatchesCanonicalKeyboardHeightWithoutJump() {
+        for (preset in listOf("compact", "normal", "tall")) {
+            for ((screenH, isLand) in listOf(840f to false, 390f to true)) {
+                val standard = KeyboardLayoutSpec.computeViewportSpecDp(preset, screenH, isLand)
+                val media = KeyboardLayoutSpec.computeMediaViewportSpecDp(preset, screenH, isLand)
+                assertEquals(
+                    "Media panel height must match standard keyboard height for $preset (land=$isLand)",
+                    standard,
+                    media
+                )
+            }
+        }
+    }
 }

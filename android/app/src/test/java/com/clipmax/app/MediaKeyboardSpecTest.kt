@@ -41,17 +41,19 @@ class MediaKeyboardSpecTest {
     }
 
     @Test
-    fun testMediaViewportSpecExpandsComfortablyWithinScreenBounds() {
+    fun testMediaViewportSpecMatchesCanonicalKeyboardWithinScreenBounds() {
         for (preset in listOf("compact", "normal", "tall")) {
             val stdPortrait = KeyboardLayoutSpec.computeViewportSpecDp(preset, 800f, isLandscape = false)
             val mediaPortrait = KeyboardLayoutSpec.computeMediaViewportSpecDp(preset, 800f, isLandscape = false)
-            assertTrue(mediaPortrait.mainPanelHeightDp >= stdPortrait.mainPanelHeightDp)
-            assertTrue(mediaPortrait.totalContentHeightDp <= 800f * 0.48f + 0.01f)
+            assertEquals(stdPortrait.mainPanelHeightDp, mediaPortrait.mainPanelHeightDp, 0.01f)
+            assertEquals(stdPortrait.totalContentHeightDp, mediaPortrait.totalContentHeightDp, 0.01f)
+            assertTrue(mediaPortrait.totalContentHeightDp <= 800f * 0.44f + 0.01f)
 
             val stdLandscape = KeyboardLayoutSpec.computeViewportSpecDp(preset, 390f, isLandscape = true)
             val mediaLandscape = KeyboardLayoutSpec.computeMediaViewportSpecDp(preset, 390f, isLandscape = true)
-            assertTrue(mediaLandscape.mainPanelHeightDp >= stdLandscape.mainPanelHeightDp)
-            assertTrue(mediaLandscape.totalContentHeightDp <= 390f * 0.60f + 0.01f)
+            assertEquals(stdLandscape.mainPanelHeightDp, mediaLandscape.mainPanelHeightDp, 0.01f)
+            assertEquals(stdLandscape.totalContentHeightDp, mediaLandscape.totalContentHeightDp, 0.01f)
+            assertTrue(mediaLandscape.totalContentHeightDp <= 390f * 0.56f + 0.01f)
         }
     }
 
