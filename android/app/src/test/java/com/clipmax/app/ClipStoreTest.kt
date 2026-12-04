@@ -419,13 +419,13 @@ class ClipStoreTest {
     fun testRestoreDetailedHandlesCrossFormatJsonArchiveAndCollision() {
         val existing = store.save(null, "Local Original", "Local text", pinned = false)
 
-        // Build cross-format archive containing web companion JSON metadata + binary duplicate stem
+        // Build cross-format archive containing web companion JSON metadata (1 colliding pinned, 1 expiring unpinned)
         val crossZipOut = ByteArrayOutputStream()
         ZipOutputStream(crossZipOut).use { zip ->
-            val jsonMeta = """
+            val pinnedMeta = """
                 {
                   "id": "${existing.id}",
-                  "title": "Web Backup Clip",
+                  "title": "Web Backup Pinned Clip",
                   "createdAt": 1700000001000,
                   "modifiedAt": 1700000002000,
                   "pinned": true,
@@ -437,33 +437,61 @@ class ClipStoreTest {
                 }
             """.trimIndent().toByteArray(StandardCharsets.UTF_8)
 
+            val expiringMeta = """
+                {
+                  "id": "web-expiring-id",
+                  "title": "Web Backup Expiring Clip",
+                  "createdAt": 1700000003000,
+                  "modifiedAt": 1700000004000,
+                  "pinned": false,
+                  "isExpiryLocked": false,
+                  "sizeBytes": 18,
+                  "characterCount": 18,
+                  "contentFile": "web-expiring.txt",
+                  "expiresAt": 1950000000000
+                }
+            """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+
             zip.putNextEntry(ZipEntry("manifest.json"))
-            zip.write("""{"format":"clipmax-backup","backupVersion":2,"itemCount":1}""".toByteArray(StandardCharsets.UTF_8))
+            zip.write("""{"format":"clipmax-backup","backupVersion":2,"itemCount":2}""".toByteArray(StandardCharsets.UTF_8))
             zip.closeEntry()
 
             zip.putNextEntry(ZipEntry("metadata/${existing.id}.json"))
-            zip.write(jsonMeta)
+            zip.write(pinnedMeta)
             zip.closeEntry()
 
             zip.putNextEntry(ZipEntry("content/web-clip.txt"))
             zip.write("Cross-format text".toByteArray(StandardCharsets.UTF_8))
             zip.closeEntry()
+
+            zip.putNextEntry(ZipEntry("metadata/web-expiring-id.json"))
+            zip.write(expiringMeta)
+            zip.closeEntry()
+
+            zip.putNextEntry(ZipEntry("content/web-expiring.txt"))
+            zip.write("Expiring web text!".toByteArray(StandardCharsets.UTF_8))
+            zip.closeEntry()
         }
 
         val verify = store.verifyBackupArchive(ByteArrayInputStream(crossZipOut.toByteArray()))
         assertTrue(verify.valid)
-        assertEquals(1, verify.itemCount)
+        assertEquals(2, verify.itemCount)
 
         val restored = store.restoreDetailed(ByteArrayInputStream(crossZipOut.toByteArray()))
-        assertEquals(1, restored.restoredCount)
+        assertEquals(2, restored.restoredCount)
         assertEquals(0, restored.skippedCount)
 
         val all = store.listItems()
-        assertEquals(2, all.size)
-        val added = all.first { it.id != existing.id }
-        assertTrue(added.pinned)
-        assertEquals("Cross-format text", store.readContent(added))
-        assertEquals(1950000000000L, restored.restoredExpiries[added.id])
+        assertEquals(3, all.size)
+        val addedPinned = all.first { it.id != existing.id && it.id != "web-expiring-id" }
+        assertTrue(addedPinned.pinned)
+        assertEquals("Cross-format text", store.readContent(addedPinned))
+        assertNull(restored.restoredExpiries[addedPinned.id])
+
+        val addedExpiring = store.getItem("web-expiring-id")!!
+        assertFalse(addedExpiring.pinned)
+        assertEquals("Expiring web text!", store.readContent(addedExpiring))
+        assertEquals(1950000000000L, restored.restoredExpiries[addedExpiring.id])
     }
 
     @Test
