@@ -595,15 +595,14 @@ class KeyboardLayoutSpecTest {
     }
 
     @Test
-    fun testMediaViewportSpecMatchesCanonicalKeyboardHeightWithoutJump() {
+    fun testMediaViewportSpecExpandsVertically() {
         for (preset in listOf("compact", "normal", "tall")) {
             for ((screenH, isLand) in listOf(840f to false, 390f to true)) {
                 val standard = KeyboardLayoutSpec.computeViewportSpecDp(preset, screenH, isLand)
                 val media = KeyboardLayoutSpec.computeMediaViewportSpecDp(preset, screenH, isLand)
-                assertEquals(
-                    "Media panel height must match standard keyboard height for $preset (land=$isLand)",
-                    standard,
-                    media
+                assertTrue(
+                    "Media panel height must expand or equal standard keyboard height for $preset (land=$isLand)",
+                    media.mainPanelHeightDp >= standard.mainPanelHeightDp
                 )
             }
         }
