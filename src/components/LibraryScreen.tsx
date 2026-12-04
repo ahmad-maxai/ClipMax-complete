@@ -253,7 +253,7 @@ export function LibraryScreen({
                 setQuery(val);
               }}
               placeholder={t.searchPlaceholder}
-              className="h-10.5 w-full rounded-xl border border-border bg-surface ps-9.5 pe-22 text-xs sm:text-sm text-foreground outline-none placeholder:text-muted-foreground focus:border-mint focus:ring-2 focus:ring-mint/20 shadow-2xs transition-all"
+              className={`h-10.5 w-full rounded-xl border border-border bg-surface ps-9.5 ${searchDraft ? 'pe-22' : 'pe-4'} text-xs sm:text-sm text-foreground outline-none placeholder:text-muted-foreground focus:border-mint focus:ring-2 focus:ring-mint/20 shadow-2xs transition-all`}
             />
           </label>
 

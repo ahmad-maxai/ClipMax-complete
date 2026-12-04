@@ -791,16 +791,23 @@ internal object KeyboardLayoutSpec {
     }
 
     /**
-     * Computes the canonical shared viewport height for media panels (Emoji, Stickers, and
-     * Kaomoji) matching the active keyboard preset and orientation so switching between keyboard
-     * and media panels via comma long-press never causes a height jump.
+     * Computes the canonical shared expanded viewport height for media panels
+     * (Emoji, Kaomoji, and Stickers), ensuring a generous, comfortable browsing
+     * grid that uses available IME space without covering the active target field.
      */
     fun computeMediaViewportSpecDp(
         heightPref: String,
         screenHeightDp: Float,
         isLandscape: Boolean
     ): ViewportSpecDp {
-        return computeViewportSpecDp(heightPref, screenHeightDp, isLandscape)
+        val standard = computeViewportSpecDp(heightPref, screenHeightDp, isLandscape)
+        val maxFraction = if (isLandscape) 0.60f else 0.48f
+        val maxMediaBudgetDp = (screenHeightDp * maxFraction - TOOLBAR_HEIGHT_DP).coerceAtLeast(standard.mainPanelHeightDp)
+        val desiredMediaPanelDp = (standard.mainPanelHeightDp * 1.28f).coerceIn(standard.mainPanelHeightDp, maxMediaBudgetDp)
+        return standard.copy(
+            mainPanelHeightDp = desiredMediaPanelDp,
+            totalContentHeightDp = TOOLBAR_HEIGHT_DP + desiredMediaPanelDp
+        )
     }
 
     /**
