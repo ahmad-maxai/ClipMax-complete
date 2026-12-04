@@ -294,11 +294,6 @@ export async function restoreZipBackup(
       throw new Error("Backup exceeds ClipMax's 128 MiB restore limit.");
     }
 
-    if (byteLen > MAX_ITEM_BYTES) {
-      warnings.push(`Item ${metaObj.title} exceeded 16 MiB limit and was skipped.`);
-      continue;
-    }
-
     const idExists = existingMap.has(metaObj.id);
     const finalId = idExists
       ? `restored-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 7)}`

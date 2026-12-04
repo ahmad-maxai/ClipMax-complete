@@ -135,24 +135,13 @@ export function KeyboardPanelScreen({
     }
 
     const sampleLargeCopied =
-      "ClipMax automated clipboard capture test text.\n".repeat(1500); // ~70,000 chars -> 2 chunks
+      "ClipMax automated clipboard capture test text.\n".repeat(5000); // ~230,000 chars in one complete item
 
-    const chunks = splitIntoChunks(sampleLargeCopied, DEFAULT_CHUNK_CHARS);
-    const newItems: ClipItem[] = [];
+    const card = createClipItem("Captured Selection", sampleLargeCopied, false);
 
-    const baseTitle = "Captured Selection";
-    for (let i = 0; i < chunks.length; i++) {
-      const cardTitle =
-        chunks.length > 1
-          ? `${baseTitle} (Chunk ${String(i + 1).padStart(3, "0")}/${String(chunks.length).padStart(3, "0")})`
-          : baseTitle;
-      const card = createClipItem(cardTitle, chunks[i], false);
-      newItems.push(card);
-    }
-
-    onUpdateItems([...newItems, ...items]);
+    onUpdateItems([card, ...items]);
     success(`Captured ${sampleLargeCopied.length.toLocaleString()} characters`, {
-      description: `Saved as ${chunks.length} serially numbered cards (50k units/card).`,
+      description: `Saved as a complete full-content card without truncation.`,
     });
   };
 

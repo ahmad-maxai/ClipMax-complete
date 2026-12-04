@@ -105,38 +105,25 @@ class ClipboardCaptureEngineTest {
     }
 
     @Test
-    fun testMultipleLongDocumentsChunkedWithoutMixing() {
-        val doc25k = ("Doc1-🚀-alpha-").repeat(2_000) // ~26k chars -> 1 chunk
-        val doc60k = ("Doc2-日本語-beta-").repeat(4_300) // ~60.2k chars -> 2 chunks
-        val doc115k = ("Doc3-🌍-gamma-").repeat(8_300) // ~116.2k chars -> 3 chunks
+    fun testMultipleLongDocumentsStoredWithoutTruncation() {
+        val doc25k = ("Doc1-🚀-alpha-").repeat(2_000)
+        val doc60k = ("Doc2-日本語-beta-").repeat(4_300)
+        val doc115k = ("Doc3-🌍-gamma-").repeat(8_300)
 
         val out1 = engine.captureText(doc25k, CaptureSource.CLIPBOARD_LISTENER, clipTimestamp = 100L)
         val out2 = engine.captureText(doc60k, CaptureSource.CLIPBOARD_LISTENER, clipTimestamp = 200L)
         val out3 = engine.captureText(doc115k, CaptureSource.CLIPBOARD_LISTENER, clipTimestamp = 300L)
 
         assertEquals(1, out1.savedCount)
-        assertEquals(2, out2.savedCount)
-        assertEquals(3, out3.savedCount)
+        assertEquals(1, out2.savedCount)
+        assertEquals(1, out3.savedCount)
 
         val allItems = store.listItems()
-        assertEquals(6, allItems.size)
+        assertEquals(3, allItems.size)
 
-        // All chunks of doc115k must appear first (001, 002, 003), then doc60k (001, 002), then doc25k
-        val reconstructedDoc3 = allItems.subList(0, 3).joinToString("") { store.readContent(it) }
-        val reconstructedDoc2 = allItems.subList(3, 5).joinToString("") { store.readContent(it) }
-        val reconstructedDoc1 = store.readContent(allItems[5])
-
-        assertEquals(doc115k, reconstructedDoc3)
-        assertEquals(doc60k, reconstructedDoc2)
-        assertEquals(doc25k, reconstructedDoc1)
-
-        // Verify chunk titles never mix across batches
-        assertTrue(allItems[0].title.contains("Chunk 001/003"))
-        assertTrue(allItems[1].title.contains("Chunk 002/003"))
-        assertTrue(allItems[2].title.contains("Chunk 003/003"))
-        assertTrue(allItems[3].title.contains("Chunk 001/002"))
-        assertTrue(allItems[4].title.contains("Chunk 002/002"))
-        assertTrue(allItems[5].title.contains("Chunk 001/001"))
+        assertEquals(doc115k, store.readContent(allItems[0])) // newest
+        assertEquals(doc60k, store.readContent(allItems[1]))
+        assertEquals(doc25k, store.readContent(allItems[2])) // oldest
     }
 
     @Test

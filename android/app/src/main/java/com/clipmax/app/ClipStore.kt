@@ -219,11 +219,11 @@ class ClipStore(root: File) {
         var byteCount = 0L
         try {
             FileOutputStream(tempContent).use { raw ->
-                val limited = LimitedOutputStream(raw, MAX_ITEM_BYTES)
-                BufferedWriter(OutputStreamWriter(limited, StandardCharsets.UTF_8), 32 * 1024).use { writer ->
+                val counting = CountingOutputStream(raw)
+                BufferedWriter(OutputStreamWriter(counting, StandardCharsets.UTF_8), 32 * 1024).use { writer ->
                     characterCount = reader.use { source -> writeReaderContent(source, writer) }
                     writer.flush()
-                    byteCount = limited.bytesWritten
+                    byteCount = counting.bytesWritten
                     raw.fd.sync()
                 }
             }
@@ -274,18 +274,16 @@ class ClipStore(root: File) {
         return codePoints
     }
 
-    private class LimitedOutputStream(private val destination: OutputStream, private val limit: Long) : OutputStream() {
+    private class CountingOutputStream(private val destination: OutputStream) : OutputStream() {
         var bytesWritten: Long = 0
             private set
 
         override fun write(value: Int) {
-            if (bytesWritten >= limit) throw IllegalArgumentException("This item is larger than ClipMax's supported ${limit / (1024 * 1024)} MiB per-item limit. No item was saved.")
             destination.write(value)
             bytesWritten++
         }
 
         override fun write(buffer: ByteArray, offset: Int, length: Int) {
-            if (length > limit - bytesWritten) throw IllegalArgumentException("This item is larger than ClipMax's supported ${limit / (1024 * 1024)} MiB per-item limit. No item was saved.")
             destination.write(buffer, offset, length)
             bytesWritten += length
         }
@@ -390,7 +388,6 @@ class ClipStore(root: File) {
         require(safeContentName(item.contentFile)) { "Invalid content reference." }
         val file = File(contentDir, item.contentFile)
         require(file.isFile) { "The saved text file is missing." }
-        require(file.length() <= MAX_ITEM_BYTES) { "The saved text exceeds ClipMax's supported size." }
         return InputStreamReader(FileInputStream(file), StandardCharsets.UTF_8).use { reader ->
             val out = StringBuilder(minOf(file.length().toInt(), 1024 * 1024))
             val buffer = CharArray(16 * 1024)
@@ -568,7 +565,7 @@ class ClipStore(root: File) {
     fun openTextReader(id: String): BufferedReader = synchronized(storeLock) {
         val item = getItem(id) ?: throw IllegalArgumentException("The item no longer exists.")
         val file = File(contentDir, item.contentFile)
-        require(file.length() <= MAX_ITEM_BYTES) { "The saved text exceeds ClipMax's supported size." }
+        require(file.isFile) { "The saved text file is missing." }
         BufferedReader(InputStreamReader(FileInputStream(file), StandardCharsets.UTF_8), 16 * 1024)
     }
 
@@ -586,8 +583,9 @@ class ClipStore(root: File) {
     }
 
     fun importText(input: InputStream, title: String): ClipItem {
-        val data = readBounded(input, MAX_ITEM_BYTES)
-        return save(null, title, String(data, StandardCharsets.UTF_8))
+        return InputStreamReader(input, StandardCharsets.UTF_8).use { reader ->
+            saveFromReader(null, title, reader)
+        }
     }
 
     fun backup(output: OutputStream) {
@@ -844,7 +842,7 @@ class ClipStore(root: File) {
                         } else {
                             val target = File(staging, safePath)
                             target.parentFile?.mkdirs()
-                            val limit = if (isMeta) 16L * 1024L else MAX_ITEM_BYTES
+                            val limit = if (isMeta) 16L * 1024L else Long.MAX_VALUE
                             val copied = FileOutputStream(target).use { output -> copyBounded(zip, output, limit) }
                             unpacked += copied
                             if (unpacked > MAX_BACKUP_BYTES) throw IllegalArgumentException("The backup exceeds ClipMax's 128 MiB restore limit.")
@@ -903,9 +901,9 @@ class ClipStore(root: File) {
                         fallbackContent.isFile -> fallbackContent
                         else -> null
                     }
-                    if (archivedContent == null || archivedContent.length() > MAX_ITEM_BYTES) {
+                    if (archivedContent == null) {
                         skippedCount++
-                        warnings.add("Skipped item with missing or oversized content: ${archived.title}")
+                        warnings.add("Skipped item with missing content: ${archived.title}")
                         return@forEach
                     }
 
@@ -1029,7 +1027,6 @@ class ClipStore(root: File) {
     fun saveDraft(itemId: String?, title: String, content: String) {
         synchronized(storeLock) {
             val bytes = utf8Length(content)
-            if (bytes > MAX_ITEM_BYTES) return
             val textTmp = File(draftDir, "content.tmp")
             val textFinal = File(draftDir, "content.txt")
             FileOutputStream(textTmp).use { raw ->
@@ -1054,7 +1051,7 @@ class ClipStore(root: File) {
         runCatching {
             val meta = File(draftDir, "draft.bin")
             val contentFile = File(draftDir, "content.txt")
-            if (!meta.isFile || !contentFile.isFile || contentFile.length() > MAX_ITEM_BYTES) return@synchronized null
+            if (!meta.isFile || !contentFile.isFile) return@synchronized null
             val (id, title) = DataInputStream(FileInputStream(meta)).use { input ->
                 require(input.readInt() == DRAFT_MAGIC)
                 input.readUTF() to input.readUTF()
@@ -1145,7 +1142,7 @@ class ClipStore(root: File) {
                 isExpiryLocked = isExpiryLocked
             )
             require(safeId(item.id) && item.title.length <= 200 && item.characterCount >= 0 &&
-                item.sizeBytes in 0..MAX_ITEM_BYTES && safeContentName(item.contentFile)) { "Invalid metadata values." }
+                item.sizeBytes >= 0L && safeContentName(item.contentFile)) { "Invalid metadata values." }
             item
         }
     }
@@ -1159,7 +1156,7 @@ class ClipStore(root: File) {
         val createdAt = (obj["createdAt"] as? Number)?.toLong()?.takeIf { it > 0L } ?: System.currentTimeMillis()
         val modifiedAt = (obj["modifiedAt"] as? Number)?.toLong()?.takeIf { it > 0L } ?: createdAt
         val characterCount = (obj["characterCount"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0
-        val sizeBytes = (obj["sizeBytes"] as? Number)?.toLong()?.coerceIn(0L, MAX_ITEM_BYTES) ?: 0L
+        val sizeBytes = (obj["sizeBytes"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
         val pinned = obj["pinned"] as? Boolean ?: false
         val isExpiryLocked = obj["isExpiryLocked"] as? Boolean ?: false
         val contentFile = (obj["contentFile"] as? String)?.trim()?.takeIf { safeContentName(it) } ?: "$rawId.txt"

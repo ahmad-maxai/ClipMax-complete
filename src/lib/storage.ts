@@ -381,9 +381,6 @@ export function createClipItem(
 ): ClipItem {
   const t = Date.now();
   const bytes = utf8ByteLength(content);
-  if (bytes > MAX_ITEM_BYTES) {
-    throw new Error(`Item exceeds 16 MiB limit (${bytes} bytes).`);
-  }
   const cleanTitle = (title.trim() || "Untitled").slice(0, 200);
   const id = `clip-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 9)}`;
 

@@ -65,10 +65,10 @@ class ClipStoreTest {
     }
 
     @Test
-    fun testSaveAndRetrieveVaryingLargeSizes20kTo1Million() {
-        val sizes = listOf(20_000, 70_001, 100_000, 500_000, 1_000_000)
+    fun testSaveAndRetrieveVaryingLargeSizes1kTo1Point5Million() {
+        val sizes = listOf(1_000, 50_000, 100_000, 500_000, 1_000_000, 1_500_000)
         for (targetSize in sizes) {
-            val unit = "A_日本語é\n"
+            val unit = "A_日本語é🌍\n"
             val text = unit.repeat((targetSize / unit.length) + 1).take(targetSize)
             val saved = store.save(null, "Size $targetSize", text, false)
             assertEquals(targetSize, text.length)
@@ -82,6 +82,22 @@ class ClipStoreTest {
             assertEquals(text.length, retrievedContent.length)
             assertEquals(text, retrievedContent)
         }
+    }
+
+    @Test
+    fun testStreamingImportAndExportLargeContentWithoutTruncation() {
+        val targetSize = 1_200_000
+        val unit = "StreamingPayload-日本語-🚀-test-\n"
+        val originalText = unit.repeat((targetSize / unit.length) + 1).take(targetSize)
+
+        val imported = store.importText(ByteArrayInputStream(originalText.toByteArray(StandardCharsets.UTF_8)), "Imported Large")
+        assertEquals(targetSize, imported.characterCount)
+
+        val out = ByteArrayOutputStream()
+        store.writeTextTo(imported.id, out)
+        val exportedText = String(out.toByteArray(), StandardCharsets.UTF_8)
+        assertEquals(originalText.length, exportedText.length)
+        assertEquals(originalText, exportedText)
     }
 
     @Test
