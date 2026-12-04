@@ -163,9 +163,12 @@ class ClipboardCaptureEngineTest {
         val outA = engine.captureText(variantA, CaptureSource.CLIPBOARD_LISTENER, clipTimestamp = 100L)
         val outB = engine.captureText(variantB, CaptureSource.CLIPBOARD_LISTENER, clipTimestamp = 200L)
 
-        assertEquals(2, outA.savedCount)
-        assertEquals(2, outB.savedCount)
-        assertEquals(4, store.listItems().size)
+        assertEquals(1, outA.savedCount)
+        assertEquals(1, outB.savedCount)
+        val items = store.listItems()
+        assertEquals(2, items.size)
+        assertEquals(variantB, store.readContent(items[0]))
+        assertEquals(variantA, store.readContent(items[1]))
     }
 
     @Test

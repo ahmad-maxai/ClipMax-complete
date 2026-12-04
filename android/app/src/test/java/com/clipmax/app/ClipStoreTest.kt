@@ -91,7 +91,7 @@ class ClipStoreTest {
         val originalText = unit.repeat((targetSize / unit.length) + 1).take(targetSize)
 
         val imported = store.importText(ByteArrayInputStream(originalText.toByteArray(StandardCharsets.UTF_8)), "Imported Large")
-        assertEquals(targetSize, imported.characterCount)
+        assertEquals(originalText.codePointCount(0, originalText.length), imported.characterCount)
 
         val out = ByteArrayOutputStream()
         store.writeTextTo(imported.id, out)
