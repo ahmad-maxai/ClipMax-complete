@@ -37,7 +37,27 @@ export interface ClipMaxNativeBridge {
   isClipMaxImeSelected?(): boolean;
   areAnimationsReduced?(): boolean;
   openExternalUrl?(url: string): boolean;
+  startBackupZipExport?(suggestedFilename: string): boolean;
+  startClipTextExport?(itemId: string, suggestedFilename: string): boolean;
+  startBackupRestore?(): boolean;
 }
+
+export type SafOperation = "backup_zip" | "export_txt" | "restore";
+
+export type SafResultDetail = {
+  op: SafOperation;
+  status: "success" | "cancelled" | "error";
+  errorCode?: string;
+  errorMessage?: string;
+  filename?: string;
+  itemCount?: number;
+  verifiedItems?: number;
+  totalContentBytes?: number;
+  bytesWritten?: number;
+  restoredCount?: number;
+  skippedCount?: number;
+  warnings?: string[];
+};
 
 declare global {
   interface Window {
@@ -52,6 +72,21 @@ export function isNativeAndroid(): boolean {
   } catch {
     return false;
   }
+}
+
+export function subscribeSafResult(
+  op: SafOperation | SafOperation[],
+  handler: (detail: SafResultDetail) => void
+): () => void {
+  const ops = Array.isArray(op) ? op : [op];
+  const listener = (e: Event) => {
+    const detail = (e as CustomEvent<SafResultDetail>).detail;
+    if (detail && ops.includes(detail.op)) {
+      handler(detail);
+    }
+  };
+  window.addEventListener("clipmax:safResult", listener);
+  return () => window.removeEventListener("clipmax:safResult", listener);
 }
 
 /** Helper to safely invoke native clipboard copy */

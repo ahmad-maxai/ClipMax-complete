@@ -73,6 +73,46 @@ class KeyboardLayoutSpecTest {
     }
 
     @Test
+    fun testContextualReturnFromAlphaToNumpadOrSymbolsExt() {
+        val controller = KeyboardLayoutSpec.KeyboardModeController()
+
+        // 1. NUMPAD -> ABC -> ALPHA -> ?123 restores NUMPAD (direct switch without intermediate panel)
+        controller.toSymbols()
+        controller.toNumpad()
+        controller.toAlpha()
+        assertEquals(KeyboardLayoutSpec.KeyboardMode.ALPHA, controller.currentMode)
+        assertTrue(controller.hasPendingNumericReturn())
+        controller.toReturnNumericOrSymbols()
+        assertEquals(KeyboardLayoutSpec.KeyboardMode.NUMPAD, controller.currentMode)
+        assertFalse(controller.hasPendingNumericReturn())
+
+        // 2. SYMBOLS_EXT -> ABC -> ALPHA -> ?123 restores SYMBOLS_EXT
+        controller.toSymbols()
+        controller.toSymbolsExt()
+        controller.toAlpha()
+        assertTrue(controller.hasPendingNumericReturn())
+        controller.toReturnNumericOrSymbols()
+        assertEquals(KeyboardLayoutSpec.KeyboardMode.SYMBOLS_EXT, controller.currentMode)
+        assertFalse(controller.hasPendingNumericReturn())
+
+        // 3. Standard SYMBOLS -> ABC -> ALPHA -> ?123 stays SYMBOLS
+        controller.toSymbols()
+        controller.toAlpha()
+        assertFalse(controller.hasPendingNumericReturn())
+        controller.toReturnNumericOrSymbols()
+        assertEquals(KeyboardLayoutSpec.KeyboardMode.SYMBOLS, controller.currentMode)
+
+        // 4. Unrelated field focus reset or window hide clears pending return context
+        controller.toNumpad()
+        controller.toAlpha()
+        assertTrue(controller.hasPendingNumericReturn())
+        controller.onWindowHiddenReset()
+        assertFalse(controller.hasPendingNumericReturn())
+        controller.toReturnNumericOrSymbols()
+        assertEquals(KeyboardLayoutSpec.KeyboardMode.SYMBOLS, controller.currentMode)
+    }
+
+    @Test
     fun testNumericEditorInfoAutoActivatesNumpadAndRestoresAlphaOnStandardFields() {
         val controller = KeyboardLayoutSpec.KeyboardModeController()
         val numericTypes = listOf(
@@ -249,6 +289,18 @@ class KeyboardLayoutSpecTest {
         assertEquals(commaW + symW, eqW + dotW, 0.001f)
         assertTrue(zeroW > spec.CENTER_BLOCK_WEIGHT / 3f)
         assertTrue(zeroW > commaW * 2.0f)
+
+        // 6. Scrollable expanded rail starts with exact 4 primary operators (+, −, *, /) at rest
+        assertTrue(spec.EXPANDED_OPERATOR_RAIL.size >= 30)
+        assertEquals(spec.OPERATOR_RAIL, spec.EXPANDED_OPERATOR_RAIL.take(4))
+        assertEquals(
+            spec.EXPANDED_OPERATOR_RAIL.size,
+            spec.EXPANDED_OPERATOR_RAIL.map { it.label }.toSet().size
+        )
+        spec.EXPANDED_OPERATOR_RAIL.forEach { op ->
+            assertEquals(KeyboardLayoutSpec.NumpadKeyRole.OPERATOR, op.role)
+            assertNotEquals("", op.commitChar)
+        }
     }
 
     @Test
@@ -350,20 +402,20 @@ class KeyboardLayoutSpecTest {
     @Test
     fun testHarmonizedNeutralDarkPaletteTiersAndMicroBorders() {
         val graphite = KeyboardLayoutSpec.resolveThemePalette("graphite", systemNightMode = true)
-        assertEquals(0xFF202124.toInt(), graphite.colorBg)
-        assertEquals(0xFF303134.toInt(), graphite.colorAltDeepBg)
-        assertEquals(0xFF3C4043.toInt(), graphite.colorKeyBg)
-        assertEquals(0xFF3C4043.toInt(), graphite.colorAltPrimaryBg)
-        assertEquals(0xFF5F6368.toInt(), graphite.colorModBg)
-        assertEquals(0xFF303134.toInt(), graphite.colorToolbarBg)
-        assertEquals(0xFF303134.toInt(), graphite.colorChipBg)
-        assertEquals(0xFFE8EAED.toInt(), graphite.colorKeyText)
-        assertEquals(0xFFE8EAED.toInt(), graphite.colorAltPrimaryText)
+        assertEquals(0xFF1E1D1B.toInt(), graphite.colorBg)
+        assertEquals(0xFF2B2A27.toInt(), graphite.colorAltDeepBg)
+        assertEquals(0xFF3D3B37.toInt(), graphite.colorKeyBg)
+        assertEquals(0xFF3D3B37.toInt(), graphite.colorAltPrimaryBg)
+        assertEquals(0xFF53504B.toInt(), graphite.colorModBg)
+        assertEquals(0xFF2B2A27.toInt(), graphite.colorToolbarBg)
+        assertEquals(0xFF2B2A27.toInt(), graphite.colorChipBg)
+        assertEquals(0xFFEDEBE7.toInt(), graphite.colorKeyText)
+        assertEquals(0xFFEDEBE7.toInt(), graphite.colorAltPrimaryText)
 
-        // Micro-borders must be 12% white opacity (0x1FFFFFFF) in dark mode
+        // Micro-borders must remain ultra-subtle (~6% white opacity 0x0FFFFFFF) in dark mode
         val borderAlpha = (graphite.colorKeyBorder ushr 24) and 0xFF
-        assertEquals(0x1F, borderAlpha)
-        assertEquals(0x1FFFFFFF.toInt(), graphite.colorKeyBorder)
+        assertEquals(0x0F, borderAlpha)
+        assertEquals(0x0FFFFFFF.toInt(), graphite.colorKeyBorder)
     }
 
     @Test
@@ -445,18 +497,18 @@ class KeyboardLayoutSpecTest {
 
     @Test
     fun testSystemLightDarkAndClassicSynchronization() {
-        // System follows Android night mode dynamically
+        // System follows Android night mode dynamically with warm neutral surfaces
         val sysLight = KeyboardLayoutSpec.resolveThemePalette("system", systemNightMode = false)
         assertFalse(sysLight.isClassicTheme)
         assertFalse(sysLight.isNightMode)
-        assertEquals(0xFFF1F3F4.toInt(), sysLight.colorBg)
-        assertEquals(0xFFFFFFFF.toInt(), sysLight.colorKeyBg)
-        assertEquals(0xFF202124.toInt(), sysLight.colorKeyText)
+        assertEquals(0xFFF3F1ED.toInt(), sysLight.colorBg)
+        assertEquals(0xFFFFFEFC.toInt(), sysLight.colorKeyBg)
+        assertEquals(0xFF211F1C.toInt(), sysLight.colorKeyText)
 
         val sysDark = KeyboardLayoutSpec.resolveThemePalette("system", systemNightMode = true)
         assertFalse(sysDark.isClassicTheme)
         assertTrue(sysDark.isNightMode)
-        assertEquals(0xFF202124.toInt(), sysDark.colorBg)
+        assertEquals(0xFF1E1D1B.toInt(), sysDark.colorBg)
 
         // Null/empty preference defaults to System behavior
         assertEquals(sysLight, KeyboardLayoutSpec.resolveThemePalette(null, systemNightMode = false))
@@ -466,13 +518,13 @@ class KeyboardLayoutSpecTest {
         val forcedLight = KeyboardLayoutSpec.resolveThemePalette("light", systemNightMode = true)
         assertFalse(forcedLight.isNightMode)
         assertFalse(forcedLight.isClassicTheme)
-        assertEquals(0xFFF1F3F4.toInt(), forcedLight.colorBg)
+        assertEquals(0xFFF3F1ED.toInt(), forcedLight.colorBg)
 
         // Explicit Dark overrides Light system mode
         val forcedDark = KeyboardLayoutSpec.resolveThemePalette("dark", systemNightMode = false)
         assertTrue(forcedDark.isNightMode)
         assertFalse(forcedDark.isClassicTheme)
-        assertEquals(0xFF202124.toInt(), forcedDark.colorBg)
+        assertEquals(0xFF1E1D1B.toInt(), forcedDark.colorBg)
 
         // Classic stays distinct from Neutral Light/Dark while still tracking systemNightMode
         val classicLight = KeyboardLayoutSpec.resolveThemePalette("classic", systemNightMode = false)
@@ -502,12 +554,15 @@ class KeyboardLayoutSpecTest {
         }
 
         for (density in listOf(1.0f, 1.5f, 2.0f, 3.0f, 4.0f)) {
-            val strokePx = KeyboardLayoutSpec.resolveKeyPopupStrokeWidthPx(density)
-            assertTrue("Stroke width ($strokePx) must remain hairline 1..2px", strokePx in 1..2)
+            val keyStrokePx = KeyboardLayoutSpec.resolveKeyStrokeWidthPx(density)
+            val popupStrokePx = KeyboardLayoutSpec.resolveKeyPopupStrokeWidthPx(density)
+            assertEquals(keyStrokePx, popupStrokePx)
+            assertTrue("Stroke width ($keyStrokePx) must remain hairline 1..2px", keyStrokePx in 1..2)
             if (density >= 1.5f) {
-                assertTrue("Stroke width ($strokePx) must remain < 1dp at density=$density", strokePx < density)
+                assertTrue("Stroke width ($keyStrokePx) must remain < 1dp at density=$density", keyStrokePx < density)
             }
         }
+        assertEquals(1, KeyboardLayoutSpec.resolveKeyStrokeWidthPx(0f))
         assertEquals(1, KeyboardLayoutSpec.resolveKeyPopupStrokeWidthPx(0f))
     }
 

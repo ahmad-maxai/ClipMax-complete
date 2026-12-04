@@ -77,7 +77,7 @@ class OverlayUiSpecTest {
     @Test
     fun testContextMenuUsesHarmonizedSurfaceInGraphiteAndPreservesClassic() {
         val graphite = KeyboardLayoutSpec.resolveThemePalette("graphite", systemNightMode = true)
-        assertEquals(0xFF303134.toInt(), OverlayUiSpec.resolveContextMenuBg(graphite))
+        assertEquals(0xFF2B2A27.toInt(), OverlayUiSpec.resolveContextMenuBg(graphite))
 
         val classicDark = KeyboardLayoutSpec.resolveThemePalette("classic", systemNightMode = true)
         assertEquals(classicDark.colorKeyBg, OverlayUiSpec.resolveContextMenuBg(classicDark))
@@ -86,6 +86,6 @@ class OverlayUiSpecTest {
         assertEquals(classicLight.colorKeyBg, OverlayUiSpec.resolveContextMenuBg(classicLight))
 
         val neutralLight = KeyboardLayoutSpec.resolveThemePalette("light", systemNightMode = false)
-        assertEquals(0xFFFFFFFF.toInt(), OverlayUiSpec.resolveContextMenuBg(neutralLight))
+        assertEquals(0xFFFFFEFC.toInt(), OverlayUiSpec.resolveContextMenuBg(neutralLight))
     }
 }

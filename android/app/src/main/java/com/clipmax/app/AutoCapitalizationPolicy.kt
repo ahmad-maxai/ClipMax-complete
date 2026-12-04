@@ -204,4 +204,58 @@ internal object AutoCapitalizationPolicy {
             return shiftState != prev
         }
     }
+
+    /**
+     * Pure JVM double-space-to-period state machine: tapping Space twice rapidly
+     * after a word inside a sentence-mode field converts `"word "` into `"word. "`
+     * cleanly so automatic sentence capitalization activates for the next sentence.
+     */
+    class DoubleSpacePeriodController(
+        private val timeoutMs: Long = MAX_DOUBLE_SPACE_INTERVAL_MS
+    ) {
+        companion object {
+            const val MAX_DOUBLE_SPACE_INTERVAL_MS = 500L
+        }
+
+        private var lastSpaceAtMs: Long = 0L
+
+        fun reset() {
+            lastSpaceAtMs = 0L
+        }
+
+        fun isEligiblePrefix(beforeCursor: CharSequence?): Boolean {
+            if (beforeCursor == null || beforeCursor.length < 2) return false
+            if (beforeCursor[beforeCursor.length - 1] != ' ') return false
+            val charBeforeSpace = beforeCursor[beforeCursor.length - 2]
+            if (charBeforeSpace.isWhitespace()) return false
+            if (charBeforeSpace in charArrayOf('.', '!', '?', ',', ';', ':', '-', '/', '(', '[', '{')) {
+                return false
+            }
+            val cpBefore = Character.codePointBefore(beforeCursor, beforeCursor.length - 1)
+            return Character.isLetterOrDigit(cpBefore) ||
+                charBeforeSpace in charArrayOf('\'', '"', '\u201D', ')', ']', '}') ||
+                Character.getType(cpBefore) == Character.OTHER_SYMBOL.toInt()
+        }
+
+        fun onSpacePressed(
+            nowMs: Long,
+            capMode: CapMode,
+            beforeCursor: CharSequence?
+        ): Boolean {
+            if (capMode != CapMode.SENTENCES) {
+                lastSpaceAtMs = 0L
+                return false
+            }
+            val delta = nowMs - lastSpaceAtMs
+            val shouldConvert = lastSpaceAtMs > 0L &&
+                delta in 0L..timeoutMs.coerceAtLeast(1L) &&
+                isEligiblePrefix(beforeCursor)
+            if (shouldConvert) {
+                lastSpaceAtMs = 0L
+                return true
+            }
+            lastSpaceAtMs = nowMs
+            return false
+        }
+    }
 }

@@ -238,7 +238,14 @@ export function getUiText(locale: AppUiLocale) {
       openCopyAction: ar ? "فتح النسخة" : "Open copy",
       copySuffix: ar ? "(نسخة)" : "(copy)",
       exportedToast: (filename: string) => (ar ? `تم تصدير "${filename}"` : `Exported "${filename}"`),
-      exportedDesc: ar ? "تم التنزيل عبر تصدير المستندات." : "Downloaded using document export.",
+      exportedDesc: ar ? "تم حفظ الملف عبر تصدير المستندات." : "Saved using document export.",
+      exportedVerifiedDesc: (size: string) =>
+        ar ? `تم التحقق من كتابة ${size} بنجاح.` : `Verified ${size} written cleanly.`,
+      exportCancelledToast: ar ? "تم إلغاء التصدير" : "Export cancelled",
+      exportCancelledDesc: ar ? "لم يتم إنشاء أو تعديل أي ملف." : "No file was created or modified.",
+      exportFailedToast: ar ? "فشل تصدير الملف" : "Export failed",
+      exportInsufficientStorage: ar ? "مساحة التخزين غير كافية لحفظ الملف." : "Insufficient storage space to save file.",
+      exportPermissionDenied: ar ? "تم رفض إذن الوصول إلى مجلد الحفظ المختار." : "Permission denied for selected destination.",
       copiedToast: ar ? "تم النسخ إلى الحافظة" : "Copied to clipboard",
       copiedToastDesc: (chars: number) =>
         ar ? `تم نسخ ${chars.toLocaleString()} حرفاً.` : `${chars.toLocaleString()} characters copied.`,
@@ -377,8 +384,14 @@ export function getUiText(locale: AppUiLocale) {
       restoreZip: ar ? "استعادة ZIP" : "Restore ZIP",
       backupCreatedTitle: ar ? "تم إنشاء نسخة ZIP الاحتياطية" : "Backup ZIP created",
       backupCreatedDesc: (count: number, size: string) =>
-        ar ? `تم تصدير ${count} عنصراً (${size}) بتنسيق ClipMax.` : `Exported ${count} items (${size}) in ClipMax format.`,
+        ar ? `تم تصدير والتحقق من ${count} عنصراً (${size}).` : `Exported and verified ${count} items (${size}).`,
       backupFailed: ar ? "فشل النسخ الاحتياطي" : "Backup failed",
+      backupCancelledTitle: ar ? "تم إلغاء النسخ الاحتياطي" : "Backup cancelled",
+      backupCancelledDesc: ar ? "لم يتم حفظ أي ملف نسخ احتياطي." : "No backup archive was created.",
+      backupInsufficientStorage: ar ? "مساحة التخزين غير كافية لإنشاء النسخة الاحتياطية." : "Insufficient storage space for backup archive.",
+      backupPermissionDenied: ar ? "تم رفض إذن الكتابة إلى الموقع المختار." : "Permission denied for selected destination.",
+      restoreCancelledTitle: ar ? "تم إلغاء الاستعادة" : "Restore cancelled",
+      restoreCancelledDesc: ar ? "لم يتم استيراد أي عناصر." : "No items were imported.",
       restoredJsonTitle: (count: number) =>
         ar ? `تمت استعادة ${count} عنصراً من ملف JSON` : `Restored ${count} items from JSON backup`,
       restoredJsonDesc: (count: number) =>

@@ -77,27 +77,27 @@ internal object SecondaryToolbarSpec {
                 rippleColor = 0x2A2DD4BF.toInt()
             )
             !isNightMode -> ToolbarPalette(
-                toolbarBg = 0xFFE8EAED.toInt(),
-                toolbarBottomHairline = 0xFFDADCE0.toInt(),
-                backCircleBg = 0xFF202124.toInt(),
+                toolbarBg = 0xFFEAE7E1.toInt(),
+                toolbarBottomHairline = 0x14000000.toInt(),
+                backCircleBg = 0xFF211F1C.toInt(),
                 backIconFg = 0xFFFFFFFF.toInt(),
-                centerIconFg = 0xFF202124.toInt(),
-                centerLabelFg = 0xFF5F6368.toInt(),
-                globeCircleBg = 0xFFDCE1E7.toInt(),
-                globeCircleBorder = 0xFFDADCE0.toInt(),
-                globeIconFg = 0xFF202124.toInt(),
-                rippleColor = 0x1F202124.toInt()
+                centerIconFg = 0xFF211F1C.toInt(),
+                centerLabelFg = 0xFF66625B.toInt(),
+                globeCircleBg = 0xFFE2DFD8.toInt(),
+                globeCircleBorder = 0x14000000.toInt(),
+                globeIconFg = 0xFF211F1C.toInt(),
+                rippleColor = 0x1F211F1C.toInt()
             )
             else -> ToolbarPalette(
-                toolbarBg = 0xFF303134.toInt(),
-                toolbarBottomHairline = 0x1FFFFFFF.toInt(),
+                toolbarBg = 0xFF2B2A27.toInt(),
+                toolbarBottomHairline = 0x0FFFFFFF.toInt(),
                 backCircleBg = 0xFFFFFFFF.toInt(),
-                backIconFg = 0xFF111111.toInt(),
-                centerIconFg = 0xFFE8EAED.toInt(),
-                centerLabelFg = 0xFF9AA0A6.toInt(),
-                globeCircleBg = 0xFF3C4043.toInt(),
-                globeCircleBorder = 0x1FFFFFFF.toInt(),
-                globeIconFg = 0xFFE8EAED.toInt(),
+                backIconFg = 0xFF141312.toInt(),
+                centerIconFg = 0xFFEDEBE7.toInt(),
+                centerLabelFg = 0xFFA19D96.toInt(),
+                globeCircleBg = 0xFF3D3B37.toInt(),
+                globeCircleBorder = 0x0FFFFFFF.toInt(),
+                globeIconFg = 0xFFEDEBE7.toInt(),
                 rippleColor = 0x24FFFFFF.toInt()
             )
         }

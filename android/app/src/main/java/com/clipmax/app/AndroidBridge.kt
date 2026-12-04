@@ -292,6 +292,37 @@ class AndroidBridge(
     }
 
     @JavascriptInterface
+    fun startBackupZipExport(suggestedFilename: String): Boolean {
+        val activity = context as? MainActivity ?: return false
+        return try {
+            activity.launchBackupZipExport(suggestedFilename)
+        } catch (e: Throwable) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun startClipTextExport(itemId: String, suggestedFilename: String): Boolean {
+        val activity = context as? MainActivity ?: return false
+        return try {
+            if (store.getItem(itemId) == null) return false
+            activity.launchClipTextExport(itemId, suggestedFilename)
+        } catch (e: Throwable) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun startBackupRestore(): Boolean {
+        val activity = context as? MainActivity ?: return false
+        return try {
+            activity.launchBackupRestorePicker()
+        } catch (e: Throwable) {
+            false
+        }
+    }
+
+    @JavascriptInterface
     fun openImeSettings() {
         try {
             if (!OnboardingStore.getReconciledState(context).completed) {

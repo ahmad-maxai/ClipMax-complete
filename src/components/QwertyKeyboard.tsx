@@ -23,6 +23,7 @@ export function QwertyKeyboard({
   className,
 }: QwertyKeyboardProps) {
   const [mode, setMode] = useState<KeyboardMode>("alpha");
+  const [returnMode, setReturnMode] = useState<KeyboardMode | null>(null);
   const [shiftState, setShiftState] = useState<ShiftState>("off");
   const lastShiftTapRef = useRef<number>(0);
   const backspaceTimerRef = useRef<number | null>(null);
@@ -113,20 +114,20 @@ export function QwertyKeyboard({
   const bottomKeyHeightClass = size === "compact" ? "h-9" : "h-10 sm:h-11";
   const fontSizeClass = size === "compact" ? "text-sm" : "text-sm sm:text-base";
 
-  // Reusable Theme-Aware Style Tokens
+  // Reusable Theme-Aware Style Tokens (Warm neutral stone/charcoal with subtle hairline borders)
   const keyBaseStyles =
-    "relative min-w-0 rounded-[6px] sm:rounded-[7px] border font-medium shadow-[0_1px_2px_rgba(0,0,0,0.08)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.4)] active:scale-[0.96] transition-transform flex items-center justify-center select-none cursor-pointer";
+    "relative min-w-0 rounded-[6px] sm:rounded-[7px] border font-medium shadow-[0_1px_1px_rgba(0,0,0,0.04)] dark:shadow-[0_1px_1px_rgba(0,0,0,0.28)] active:scale-[0.96] transition-transform flex items-center justify-center select-none cursor-pointer";
 
   const standardKeyTheme =
-    "bg-white dark:bg-[#223029] text-[#111827] dark:text-[#EAF1ED] border-[#D1D9D4] dark:border-[#2C3D35] hover:bg-[#F3F6F4] dark:hover:bg-[#283830] active:bg-mint/20 active:text-[#0F766E] dark:active:text-mint";
+    "bg-[#FFFEFC] dark:bg-[#3D3B37] text-[#211F1C] dark:text-[#EDEBE7] border-black/10 dark:border-white/[0.07] hover:bg-[#F7F5F0] dark:hover:bg-[#474540] active:bg-mint/20 active:text-[#0F766E] dark:active:text-mint";
 
   const modifierKeyTheme =
-    "bg-[#DFE5E1] dark:bg-[#1A2520] text-[#374151] dark:text-[#9CB3A9] border-[#CFD8D2] dark:border-[#26372F] hover:bg-[#D5DCD7] dark:hover:bg-[#202D27]";
+    "bg-[#E2DFD8] dark:bg-[#53504B] text-[#3E3B36] dark:text-[#EDEBE7] border-black/10 dark:border-white/[0.07] hover:bg-[#D9D5CD] dark:hover:bg-[#5E5B55]";
 
   return (
     <div
       className={cn(
-        "w-full max-w-full select-none bg-[#ECEFF1] dark:bg-[#151C18] p-0.5 sm:p-1.5 box-border flex flex-col gap-0.5 sm:gap-1.5 font-sans border-t border-border dark:border-[#26372F]",
+        "w-full max-w-full select-none bg-[#F3F1ED] dark:bg-[#1E1D1B] p-0.5 sm:p-1.5 box-border flex flex-col gap-0.5 sm:gap-1.5 font-sans border-t border-black/8 dark:border-white/[0.07]",
         className
       )}
       role="region"
@@ -153,7 +154,7 @@ export function QwertyKeyboard({
                 {isUppercase ? k.toUpperCase() : k.toLowerCase()}
               </span>
               {/* Secondary number hint: Q=1, W=2 ... P=0 */}
-              <span className="absolute top-0.5 right-1 text-[8px] sm:text-[9px] font-mono text-[#8A9992] dark:text-[#7A8E85] pointer-events-none opacity-80">
+              <span className="absolute top-0.5 right-1 text-[8px] sm:text-[9px] font-mono text-[#66625B] dark:text-[#A19D96] pointer-events-none opacity-80">
                 {alphaHints[idx]}
               </span>
             </button>
@@ -316,7 +317,10 @@ export function QwertyKeyboard({
           /* =\< toggle to Secondary Symbols */
           <button
             type="button"
-            onClick={() => setMode("symbols")}
+            onClick={() => {
+              setReturnMode(null);
+              setMode("symbols");
+            }}
             className={cn(
               keyBaseStyles,
               modifierKeyTheme,
@@ -332,7 +336,10 @@ export function QwertyKeyboard({
           /* ?123 toggle back to Primary Numbers/Symbols */
           <button
             type="button"
-            onClick={() => setMode("numeric")}
+            onClick={() => {
+              setReturnMode(null);
+              setMode("numeric");
+            }}
             className={cn(
               keyBaseStyles,
               modifierKeyTheme,
@@ -431,7 +438,11 @@ export function QwertyKeyboard({
         {mode === "alpha" ? (
           <button
             type="button"
-            onClick={() => setMode("numeric")}
+            onClick={() => {
+              const target = returnMode === "symbols" ? "symbols" : "numeric";
+              setReturnMode(null);
+              setMode(target);
+            }}
             className={cn(
               keyBaseStyles,
               modifierKeyTheme,
@@ -445,7 +456,10 @@ export function QwertyKeyboard({
         ) : (
           <button
             type="button"
-            onClick={() => setMode("alpha")}
+            onClick={() => {
+              setReturnMode(mode);
+              setMode("alpha");
+            }}
             className={cn(
               keyBaseStyles,
               modifierKeyTheme,
@@ -480,7 +494,7 @@ export function QwertyKeyboard({
           className={cn(
             keyBaseStyles,
             standardKeyTheme,
-            "flex-[4.6] text-xs font-medium text-[#6B7280] dark:text-[#8A9992] tracking-wider",
+            "flex-[4.6] text-xs font-medium text-[#66625B] dark:text-[#A19D96] tracking-wider",
             bottomKeyHeightClass
           )}
           aria-label="Space"

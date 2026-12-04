@@ -15,7 +15,11 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.provider.Settings
+import android.system.ErrnoException
+import android.system.OsConstants
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -34,6 +38,11 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.webkit.WebViewAssetLoader
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.OutputStream
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * MainActivity acts as the host container for the approved ClipMax UI.
@@ -46,6 +55,9 @@ class MainActivity : Activity() {
     companion object {
         const val EXTRA_EDIT_ITEM_ID = "com.clipmax.app.extra.EDIT_ITEM_ID"
         private const val REQUEST_SELECT_FILE = 2001
+        private const val REQUEST_CREATE_BACKUP_ZIP = 2002
+        private const val REQUEST_EXPORT_CLIP_TXT = 2003
+        private const val REQUEST_OPEN_RESTORE_ARCHIVE = 2004
         private const val INITIAL_SHINE_DELAY_MS = 1600L
     }
 
@@ -69,6 +81,9 @@ class MainActivity : Activity() {
     private var isForegroundResumed = false
     private var activityDestroyed = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingExportItemId: String? = null
+    private var pendingExportFilename: String? = null
+    private val storageExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val onboardingRecheckRunnable = Runnable {
         dispatchImeOnboardingState()
@@ -123,7 +138,7 @@ class MainActivity : Activity() {
         }
 
         webView = WebView(this).apply {
-            setBackgroundColor(if (resolveCompanionIsDark()) 0xFF202124.toInt() else 0xFFF4F7F5.toInt())
+            setBackgroundColor(if (resolveCompanionIsDark()) 0xFF1E1D1B.toInt() else 0xFFF5F3EF.toInt())
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -205,7 +220,7 @@ class MainActivity : Activity() {
         // This physically offsets content below the Android status bar / display cutout and above
         // the navigation bar, keeping both the WebView and translator button strictly inside the app viewport.
         val container = FrameLayout(this).apply {
-            setBackgroundColor(if (resolveCompanionIsDark()) 0xFF202124.toInt() else 0xFFF4F7F5.toInt())
+            setBackgroundColor(if (resolveCompanionIsDark()) 0xFF1E1D1B.toInt() else 0xFFF5F3EF.toInt())
         }
         rootContainer = container
 
@@ -709,23 +724,394 @@ class MainActivity : Activity() {
         handleEditIntent(intent)
     }
 
+    fun launchBackupZipExport(suggestedFilename: String): Boolean {
+        if (activityDestroyed || isFinishing) return false
+        val safeName = suggestedFilename.trim()
+            .ifEmpty { "clipmax-backup.zip" }
+            .let { if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip" }
+        mainHandler.post {
+            if (activityDestroyed || isFinishing) return@post
+            try {
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "application/zip"
+                    putExtra(Intent.EXTRA_TITLE, safeName)
+                }
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQUEST_CREATE_BACKUP_ZIP)
+            } catch (t: Throwable) {
+                emitSafError("backup_zip", t, "Unable to open the system file saver.")
+            }
+        }
+        return true
+    }
+
+    fun launchClipTextExport(itemId: String, suggestedFilename: String): Boolean {
+        if (activityDestroyed || isFinishing) return false
+        val safeName = suggestedFilename.trim()
+            .ifEmpty { "clipmax-export.txt" }
+            .let { if (it.endsWith(".txt", ignoreCase = true)) it else "$it.txt" }
+        mainHandler.post {
+            if (activityDestroyed || isFinishing) return@post
+            pendingExportItemId = itemId
+            pendingExportFilename = safeName
+            try {
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TITLE, safeName)
+                }
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQUEST_EXPORT_CLIP_TXT)
+            } catch (t: Throwable) {
+                pendingExportItemId = null
+                pendingExportFilename = null
+                emitSafError("export_txt", t, "Unable to open the system file saver.")
+            }
+        }
+        return true
+    }
+
+    fun launchBackupRestorePicker(): Boolean {
+        if (activityDestroyed || isFinishing) return false
+        mainHandler.post {
+            if (activityDestroyed || isFinishing) return@post
+            try {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(
+                        Intent.EXTRA_MIME_TYPES,
+                        arrayOf(
+                            "application/zip",
+                            "application/x-zip-compressed",
+                            "application/json",
+                            "application/octet-stream",
+                            "text/plain"
+                        )
+                    )
+                }
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQUEST_OPEN_RESTORE_ARCHIVE)
+            } catch (t: Throwable) {
+                emitSafError("restore", t, "Unable to open the system file picker.")
+            }
+        }
+        return true
+    }
+
+    private fun openOutputStreamSafely(uri: Uri): OutputStream {
+        return try {
+            contentResolver.openOutputStream(uri, "wt")
+                ?: throw java.io.IOException("Destination provider returned a null output stream.")
+        } catch (_: UnsupportedOperationException) {
+            contentResolver.openOutputStream(uri)
+                ?: throw java.io.IOException("Destination provider returned a null output stream.")
+        } catch (_: IllegalArgumentException) {
+            contentResolver.openOutputStream(uri)
+                ?: throw java.io.IOException("Destination provider returned a null output stream.")
+        }
+    }
+
+    private fun queryDocumentDisplayInfo(uri: Uri): Pair<String?, Long?> {
+        return runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null to null
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                val name = if (nameIdx >= 0 && !cursor.isNull(nameIdx)) cursor.getString(nameIdx) else null
+                val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else null
+                name to size
+            } ?: (null to null)
+        }.getOrDefault(null to null)
+    }
+
+    private fun cleanupIncompleteSafDocument(uri: Uri) {
+        runCatching {
+            DocumentsContract.deleteDocument(contentResolver, uri)
+        }
+    }
+
+    private fun classifyStorageError(t: Throwable): String {
+        var cur: Throwable? = t
+        while (cur != null) {
+            if (cur is ErrnoException && (cur.errno == OsConstants.ENOSPC || cur.errno == OsConstants.EDQUOT)) {
+                return "insufficient_storage"
+            }
+            if (cur is SecurityException) {
+                return "permission_denied"
+            }
+            val msg = cur.message.orEmpty().lowercase()
+            if (msg.contains("enospc") || msg.contains("no space") || msg.contains("quota") || msg.contains("storage full")) {
+                return "insufficient_storage"
+            }
+            if (msg.contains("permission") || msg.contains("denied")) {
+                return "permission_denied"
+            }
+            cur = cur.cause
+        }
+        return "io_error"
+    }
+
+    private fun emitSafError(op: String, t: Throwable, fallbackMsg: String) {
+        val obj = JSONObject().apply {
+            put("op", op)
+            put("status", "error")
+            put("errorCode", classifyStorageError(t))
+            put("errorMessage", t.message?.takeIf { it.isNotBlank() } ?: fallbackMsg)
+        }
+        dispatchSafResultJson(obj)
+    }
+
+    private fun emitSafCancelled(op: String) {
+        val obj = JSONObject().apply {
+            put("op", op)
+            put("status", "cancelled")
+        }
+        dispatchSafResultJson(obj)
+    }
+
+    private fun dispatchSafResultJson(payload: JSONObject) {
+        mainHandler.post {
+            if (activityDestroyed || !isPageLoaded || !::webView.isInitialized) return@post
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('clipmax:safResult', { detail: ${payload} }))",
+                null
+            )
+        }
+    }
+
+    private fun handleBackupZipResult(uri: Uri) {
+        storageExecutor.execute {
+            try {
+                val prefs = CapturePreferences.preferences(this)
+                val expiries = linkedMapOf<String, Long>()
+                for (item in store.listItems()) {
+                    if (!item.pinned && !item.isExpiryLocked) {
+                        CapturePreferences.getExpiry(prefs, item.id)?.let { exp ->
+                            if (exp > 0L) expiries[item.id] = exp
+                        }
+                    }
+                }
+                val summary = openOutputStreamSafely(uri).use { out ->
+                    store.backupWithSummary(out, expiries)
+                }
+                val verification = contentResolver.openInputStream(uri)?.use { input ->
+                    store.verifyBackupArchive(input)
+                } ?: BackupVerificationResult(
+                    valid = false,
+                    itemCount = 0,
+                    verifiedItems = 0,
+                    formatVersion = ClipStore.BACKUP_FORMAT_VERSION,
+                    hasManifest = false,
+                    totalContentBytes = 0L,
+                    errorMessage = "Could not re-open exported backup for verification."
+                )
+                if (!verification.valid || verification.verifiedItems != summary.itemCount) {
+                    cleanupIncompleteSafDocument(uri)
+                    val obj = JSONObject().apply {
+                        put("op", "backup_zip")
+                        put("status", "error")
+                        put("errorCode", "verification_failed")
+                        put(
+                            "errorMessage",
+                            verification.errorMessage ?: "Exported backup archive failed verification."
+                        )
+                    }
+                    dispatchSafResultJson(obj)
+                    return@execute
+                }
+                val (displayName, reportedSize) = queryDocumentDisplayInfo(uri)
+                val obj = JSONObject().apply {
+                    put("op", "backup_zip")
+                    put("status", "success")
+                    put("itemCount", summary.itemCount)
+                    put("verifiedItems", verification.verifiedItems)
+                    put("totalContentBytes", summary.totalContentBytes)
+                    if (reportedSize != null && reportedSize >= 0L) {
+                        put("bytesWritten", reportedSize)
+                    }
+                    if (!displayName.isNullOrBlank()) {
+                        put("filename", displayName)
+                    }
+                }
+                dispatchSafResultJson(obj)
+            } catch (t: Throwable) {
+                cleanupIncompleteSafDocument(uri)
+                emitSafError("backup_zip", t, "Failed to save offline backup archive.")
+            }
+        }
+    }
+
+    private fun handleExportClipTextResult(uri: Uri, itemId: String?, fallbackName: String?) {
+        if (itemId.isNullOrBlank()) {
+            dispatchSafResultJson(
+                JSONObject().apply {
+                    put("op", "export_txt")
+                    put("status", "error")
+                    put("errorCode", "missing_item")
+                    put("errorMessage", "No clip was selected for export.")
+                }
+            )
+            return
+        }
+        storageExecutor.execute {
+            try {
+                val item = store.getItem(itemId)
+                    ?: throw IllegalArgumentException("The selected clip no longer exists.")
+                val writtenBytes = openOutputStreamSafely(uri).use { out ->
+                    store.writeTextTo(item.id, out)
+                }
+                val verifiedBytes = contentResolver.openInputStream(uri)?.use { input ->
+                    val buf = ByteArray(32 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                    }
+                    total
+                } ?: -1L
+
+                if (verifiedBytes != writtenBytes || verifiedBytes != item.sizeBytes) {
+                    cleanupIncompleteSafDocument(uri)
+                    dispatchSafResultJson(
+                        JSONObject().apply {
+                            put("op", "export_txt")
+                            put("status", "error")
+                            put("errorCode", "verification_failed")
+                            put("errorMessage", "Exported file size verification failed ($verifiedBytes vs $writtenBytes bytes).")
+                        }
+                    )
+                    return@execute
+                }
+                val (displayName, _) = queryDocumentDisplayInfo(uri)
+                dispatchSafResultJson(
+                    JSONObject().apply {
+                        put("op", "export_txt")
+                        put("status", "success")
+                        put("bytesWritten", writtenBytes)
+                        put("filename", displayName ?: fallbackName ?: "${item.title}.txt")
+                    }
+                )
+            } catch (t: Throwable) {
+                cleanupIncompleteSafDocument(uri)
+                emitSafError("export_txt", t, "Failed to export .txt file.")
+            }
+        }
+    }
+
+    private fun looksLikeJsonBackup(uri: Uri, mimeType: String?, displayName: String?): Boolean {
+        if (mimeType != null && mimeType.equals("application/json", ignoreCase = true)) return true
+        val peekBytes = ByteArray(64)
+        val n = runCatching {
+            contentResolver.openInputStream(uri)?.use { it.read(peekBytes) } ?: 0
+        }.getOrDefault(0)
+        if (n >= 2 && peekBytes[0] == 'P'.code.toByte() && peekBytes[1] == 'K'.code.toByte()) {
+            return false
+        }
+        for (i in 0 until n) {
+            val ch = peekBytes[i].toInt().toChar()
+            if (ch.isWhitespace()) continue
+            if (ch == '[' || ch == '{') return true
+            break
+        }
+        return displayName?.endsWith(".json", ignoreCase = true) == true
+    }
+
+    private fun handleRestoreArchiveResult(uri: Uri) {
+        storageExecutor.execute {
+            try {
+                val mime = runCatching { contentResolver.getType(uri) }.getOrNull()
+                val (displayName, _) = queryDocumentDisplayInfo(uri)
+                val isJson = looksLikeJsonBackup(uri, mime, displayName)
+                val restoreResult = contentResolver.openInputStream(uri)?.use { input ->
+                    if (isJson) {
+                        store.restoreJsonBackup(input)
+                    } else {
+                        store.restoreDetailed(input)
+                    }
+                } ?: throw java.io.IOException("Could not open selected backup file.")
+
+                if (restoreResult.restoredExpiries.isNotEmpty()) {
+                    val prefs = CapturePreferences.preferences(this)
+                    restoreResult.restoredExpiries.forEach { (id, exp) ->
+                        CapturePreferences.setExpiry(prefs, id, exp)
+                    }
+                    CapturePreferences.cleanupExpired(store, prefs)
+                    CaptureExpiryReceiver.schedule(this)
+                }
+
+                mainHandler.post {
+                    if (!activityDestroyed && isPageLoaded && ::webView.isInitialized) {
+                        webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('clipmax:refresh'))", null)
+                    }
+                }
+                dispatchSafResultJson(
+                    JSONObject().apply {
+                        put("op", "restore")
+                        put("status", "success")
+                        put("restoredCount", restoreResult.restoredCount)
+                        put("skippedCount", restoreResult.skippedCount)
+                        put("warnings", JSONArray(restoreResult.warnings))
+                        if (!displayName.isNullOrBlank()) {
+                            put("filename", displayName)
+                        }
+                    }
+                )
+            } catch (t: Throwable) {
+                emitSafError("restore", t, "Failed to restore backup archive.")
+            }
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_SELECT_FILE) {
-            val callback = filePathCallback ?: return
-            val results: Array<Uri>? = if (resultCode == RESULT_OK && data != null) {
-                val clipData = data.clipData
-                if (clipData != null && clipData.itemCount > 0) {
-                    Array(clipData.itemCount) { i -> clipData.getItemAt(i).uri }
+        when (requestCode) {
+            REQUEST_SELECT_FILE -> {
+                val callback = filePathCallback ?: return
+                val results: Array<Uri>? = if (resultCode == RESULT_OK && data != null) {
+                    val clipData = data.clipData
+                    if (clipData != null && clipData.itemCount > 0) {
+                        Array(clipData.itemCount) { i -> clipData.getItemAt(i).uri }
+                    } else {
+                        data.data?.let { arrayOf(it) }
+                    }
                 } else {
-                    data.data?.let { arrayOf(it) }
+                    null
                 }
-            } else {
-                null
+                callback.onReceiveValue(results)
+                filePathCallback = null
             }
-            callback.onReceiveValue(results)
-            filePathCallback = null
+            REQUEST_CREATE_BACKUP_ZIP -> {
+                val uri = if (resultCode == RESULT_OK) data?.data else null
+                if (uri == null) {
+                    emitSafCancelled("backup_zip")
+                } else {
+                    handleBackupZipResult(uri)
+                }
+            }
+            REQUEST_EXPORT_CLIP_TXT -> {
+                val itemId = pendingExportItemId
+                val fallbackName = pendingExportFilename
+                pendingExportItemId = null
+                pendingExportFilename = null
+                val uri = if (resultCode == RESULT_OK) data?.data else null
+                if (uri == null) {
+                    emitSafCancelled("export_txt")
+                } else {
+                    handleExportClipTextResult(uri, itemId, fallbackName)
+                }
+            }
+            REQUEST_OPEN_RESTORE_ARCHIVE -> {
+                val uri = if (resultCode == RESULT_OK) data?.data else null
+                if (uri == null) {
+                    emitSafCancelled("restore")
+                } else {
+                    handleRestoreArchiveResult(uri)
+                }
+            }
         }
     }
 
@@ -741,7 +1127,7 @@ class MainActivity : Activity() {
 
     fun applySystemBarTheme() {
         val isDark = resolveCompanionIsDark()
-        val barColor = if (isDark) 0xFF202124.toInt() else 0xFFF4F7F5.toInt()
+        val barColor = if (isDark) 0xFF1E1D1B.toInt() else 0xFFF5F3EF.toInt()
         window.statusBarColor = barColor
         window.navigationBarColor = barColor
         rootContainer?.setBackgroundColor(barColor)
@@ -883,6 +1269,7 @@ class MainActivity : Activity() {
         viewportContainer?.removeOnLayoutChangeListener(translatorViewportLayoutListener)
         ClipStore.removeChangeListener(storeChangeListener)
         runCatching { contentResolver.unregisterContentObserver(imeSettingsObserver) }
+        storageExecutor.shutdown()
         if (::webView.isInitialized) {
             webView.destroy()
         }

@@ -32,8 +32,8 @@ internal object OverlayUiSpec {
         val bg = if (isPrimary) palette.colorActiveTabBg else palette.colorChipBg
         val border = when {
             isPrimary && palette.isClassicTheme -> palette.colorAccent
-            isPrimary && palette.isNightMode -> 0x38FFFFFF.toInt() // crisp elevated border in dark mode
-            isPrimary -> 0x33202124.toInt() // crisp neutral border in light mode
+            isPrimary && palette.isNightMode -> 0x26FFFFFF.toInt() // subtle elevated hairline in dark mode
+            isPrimary -> 0x22211F1C.toInt() // subtle warm neutral border in light mode
             else -> palette.colorChipBorder
         }
         val fg = when {

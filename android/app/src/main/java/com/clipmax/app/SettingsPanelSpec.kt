@@ -192,7 +192,7 @@ internal object SettingsPanelSpec {
                 panelBg = palette.colorBg,
                 headerBg = palette.colorAltDeepBg,
                 dividerColor = palette.colorKeyBorder,
-                cardBg = 0xFFFFFFFF.toInt(),
+                cardBg = 0xFFFFFEFC.toInt(),
                 cardBorder = palette.colorKeyBorder,
                 sectionTitleFg = palette.colorKeyText,
                 itemLabelFg = palette.colorKeyText,
@@ -200,34 +200,34 @@ internal object SettingsPanelSpec {
                 inactivePillBg = palette.colorModBg,
                 inactivePillBorder = palette.colorKeyBorder,
                 inactivePillFg = palette.colorModText,
-                activePillBg = 0xFF202124.toInt(),
-                activePillBorder = 0xFF202124.toInt(),
+                activePillBg = 0xFF211F1C.toInt(),
+                activePillBorder = 0xFF211F1C.toInt(),
                 activePillFg = 0xFFFFFFFF.toInt(),
                 actionPillBg = palette.colorKeyBg,
                 actionPillBorder = palette.colorKeyBorder,
                 actionPillFg = palette.colorKeyText,
-                pillRipple = 0x1F202124.toInt()
+                pillRipple = 0x1F211F1C.toInt()
             )
             else -> PillCardPalette(
                 isClassicTheme = false,
                 isNightMode = true,
-                panelBg = palette.colorBg,                   // #202124
-                headerBg = palette.colorAltDeepBg,           // #303134
-                dividerColor = palette.colorSnippetBorder,   // 12% white
-                cardBg = palette.colorAltDeepBg,             // #303134
-                cardBorder = palette.colorSnippetBorder,     // 12% white
-                sectionTitleFg = palette.colorAltPrimaryText,// #E8EAED
-                itemLabelFg = palette.colorKeyText,          // #E8EAED
-                subLabelFg = palette.colorModText,           // #E8EAED
-                inactivePillBg = palette.colorAltPrimaryBg,  // #3C4043
-                inactivePillBorder = palette.colorKeyBorder, // 12% white
-                inactivePillFg = palette.colorHintText,      // #9AA0A6
-                activePillBg = 0xFF484C52.toInt(),           // lifted neutral charcoal highlight
-                activePillBorder = 0x4DFFFFFF.toInt(),       // ~30% white border emphasis
-                activePillFg = palette.colorAltPrimaryText,  // #E8EAED
-                actionPillBg = palette.colorKeyBg,           // #3C4043
-                actionPillBorder = 0x24FFFFFF.toInt(),       // subtle crisp border
-                actionPillFg = palette.colorAltPrimaryText,  // #E8EAED
+                panelBg = palette.colorBg,                   // #1E1D1B
+                headerBg = palette.colorAltDeepBg,           // #2B2A27
+                dividerColor = palette.colorSnippetBorder,   // ~6% white
+                cardBg = palette.colorAltDeepBg,             // #2B2A27
+                cardBorder = palette.colorSnippetBorder,     // ~6% white
+                sectionTitleFg = palette.colorAltPrimaryText,// #EDEBE7
+                itemLabelFg = palette.colorKeyText,          // #EDEBE7
+                subLabelFg = palette.colorModText,           // #EDEBE7
+                inactivePillBg = palette.colorAltPrimaryBg,  // #3D3B37
+                inactivePillBorder = palette.colorKeyBorder, // ~6% white
+                inactivePillFg = palette.colorHintText,      // #A19D96
+                activePillBg = 0xFF4B4843.toInt(),           // lifted warm charcoal highlight
+                activePillBorder = 0x33FFFFFF.toInt(),       // ~20% white border emphasis
+                activePillFg = palette.colorAltPrimaryText,  // #EDEBE7
+                actionPillBg = palette.colorKeyBg,           // #3D3B37
+                actionPillBorder = 0x1AFFFFFF.toInt(),       // subtle ~10% border
+                actionPillFg = palette.colorAltPrimaryText,  // #EDEBE7
                 pillRipple = 0x24FFFFFF.toInt()
             )
         }

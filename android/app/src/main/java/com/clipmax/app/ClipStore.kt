@@ -68,6 +68,30 @@ data class RestoreRecord(
     val isExpiryLocked: Boolean = false
 )
 
+data class BackupWriteSummary(
+    val itemCount: Int,
+    val totalContentBytes: Long,
+    val createdAt: Long,
+    val backupVersion: Int
+)
+
+data class BackupVerificationResult(
+    val valid: Boolean,
+    val itemCount: Int,
+    val verifiedItems: Int,
+    val formatVersion: Int,
+    val hasManifest: Boolean,
+    val totalContentBytes: Long,
+    val errorMessage: String? = null
+)
+
+data class RestoreDetailedResult(
+    val restoredCount: Int,
+    val skippedCount: Int,
+    val restoredExpiries: Map<String, Long>,
+    val warnings: List<String>
+)
+
 /**
  * Local-only storage. Content versions are written first, then a small metadata record is
  * atomically replaced. A crash before metadata commit leaves an unreferenced file, not a
@@ -77,6 +101,8 @@ class ClipStore(root: File) {
     companion object {
         const val MAX_ITEM_BYTES = 16L * 1024L * 1024L
         const val MAX_BACKUP_BYTES = 128L * 1024L * 1024L
+        const val BACKUP_FORMAT_NAME = "clipmax-backup"
+        const val BACKUP_FORMAT_VERSION = 2
         private const val META_MAGIC = 0x434D4158 // "CMAX"
         private const val META_VERSION = 2
         private const val META_VERSION_V1 = 1
@@ -546,10 +572,16 @@ class ClipStore(root: File) {
         BufferedReader(InputStreamReader(FileInputStream(file), StandardCharsets.UTF_8), 16 * 1024)
     }
 
-    fun writeTextTo(id: String, output: OutputStream) {
-        synchronized(storeLock) {
+    fun writeTextTo(id: String, output: OutputStream): Long {
+        return synchronized(storeLock) {
             val item = getItem(id) ?: throw IllegalArgumentException("The item no longer exists.")
-            FileInputStream(File(contentDir, item.contentFile)).use { input -> input.copyTo(output, 32 * 1024) }
+            val file = File(contentDir, item.contentFile)
+            require(file.isFile) { "The saved text file is missing." }
+            FileInputStream(file).use { input ->
+                val written = input.copyTo(output, 32 * 1024)
+                output.flush()
+                written
+            }
         }
     }
 
@@ -559,9 +591,41 @@ class ClipStore(root: File) {
     }
 
     fun backup(output: OutputStream) {
-        synchronized(storeLock) {
+        backupWithSummary(output, emptyMap())
+    }
+
+    fun backupWithSummary(
+        output: OutputStream,
+        expiries: Map<String, Long> = emptyMap()
+    ): BackupWriteSummary {
+        return synchronized(storeLock) {
+            val items = listItems()
+            val createdAt = System.currentTimeMillis()
+            val filteredExpiries = linkedMapOf<String, Long>()
+            var totalContentBytes = 0L
+            for (item in items) {
+                val file = File(contentDir, item.contentFile)
+                totalContentBytes += if (file.isFile) file.length() else item.sizeBytes
+                if (!item.pinned && !item.isExpiryLocked) {
+                    val exp = expiries[item.id]
+                    if (exp != null && exp > 0L) {
+                        filteredExpiries[item.id] = exp
+                    }
+                }
+            }
+            val manifestBytes = buildBackupManifestJson(
+                createdAt = createdAt,
+                itemCount = items.size,
+                totalContentBytes = totalContentBytes,
+                expiries = filteredExpiries
+            ).toByteArray(StandardCharsets.UTF_8)
+
             ZipOutputStream(BufferedOutputStream(output, 32 * 1024)).use { zip ->
-                listItems().forEach { item ->
+                zip.putNextEntry(ZipEntry("manifest.json"))
+                zip.write(manifestBytes)
+                zip.closeEntry()
+
+                items.forEach { item ->
                     val metaBytes = ByteArrayOutputStream().also { writeMetadata(item, it) }.toByteArray()
                     zip.putNextEntry(ZipEntry("metadata/${item.id}.bin"))
                     zip.write(metaBytes)
@@ -571,65 +635,395 @@ class ClipStore(root: File) {
                     zip.closeEntry()
                 }
                 zip.finish()
+                zip.flush()
             }
+            BackupWriteSummary(
+                itemCount = items.size,
+                totalContentBytes = totalContentBytes,
+                createdAt = createdAt,
+                backupVersion = BACKUP_FORMAT_VERSION
+            )
+        }
+    }
+
+    fun verifyBackupArchive(input: InputStream): BackupVerificationResult {
+        var sawAnyEntry = false
+        var hasManifest = false
+        var formatVersion = 1
+        var manifestItemCount: Int? = null
+        var unpacked = 0L
+        var totalContentBytes = 0L
+        val binMetaByStem = linkedMapOf<String, Pair<ClipItem, Boolean>>()
+        val jsonMetaByStem = linkedMapOf<String, Pair<ClipItem, Boolean>>()
+        val contentSizes = linkedMapOf<String, Long>()
+
+        return try {
+            ZipInputStream(BufferedInputStream(input, 32 * 1024)).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    sawAnyEntry = true
+                    if (entry.isDirectory) {
+                        zip.closeEntry()
+                        continue
+                    }
+                    val path = entry.name
+                    when {
+                        path == "manifest.json" -> {
+                            val bytes = readBounded(zip, 2L * 1024L * 1024L)
+                            unpacked += bytes.size
+                            val root = MiniJson.parse(String(bytes, StandardCharsets.UTF_8)) as? Map<*, *>
+                                ?: throw IllegalArgumentException("Invalid manifest.json format.")
+                            val fmt = root["format"] as? String
+                            if (fmt != null && fmt != BACKUP_FORMAT_NAME) {
+                                throw IllegalArgumentException("Unexpected backup format: $fmt")
+                            }
+                            hasManifest = true
+                            formatVersion = (root["backupVersion"] as? Number)?.toInt() ?: BACKUP_FORMAT_VERSION
+                            manifestItemCount = (root["itemCount"] as? Number)?.toInt()
+                        }
+                        path == "manifest.txt" -> {
+                            val bytes = countStreamBounded(zip, 64L * 1024L)
+                            unpacked += bytes
+                        }
+                        path.matches(Regex("metadata/[A-Za-z0-9._-]{1,64}\\.bin")) -> {
+                            val bytes = readBounded(zip, 16L * 1024L)
+                            unpacked += bytes.size
+                            val stem = path.removePrefix("metadata/").removeSuffix(".bin")
+                            val parsed = readMetadataBytes(bytes)
+                            binMetaByStem[stem] = parsed to true
+                        }
+                        path.matches(Regex("metadata/[A-Za-z0-9._-]{1,64}\\.json")) -> {
+                            val bytes = readBounded(zip, 16L * 1024L)
+                            unpacked += bytes.size
+                            val stem = path.removePrefix("metadata/").removeSuffix(".json")
+                            val parsed = readJsonMetadataText(String(bytes, StandardCharsets.UTF_8)).first
+                            jsonMetaByStem[stem] = parsed to false
+                        }
+                        path.matches(Regex("content/[A-Za-z0-9._-]{1,180}\\.txt")) -> {
+                            val size = countStreamBounded(zip, MAX_ITEM_BYTES)
+                            unpacked += size
+                            val fileName = path.removePrefix("content/")
+                            contentSizes[fileName] = size
+                            totalContentBytes += size
+                        }
+                        else -> throw IllegalArgumentException("Unsupported archive entry: $path")
+                    }
+                    if (unpacked > MAX_BACKUP_BYTES) {
+                        throw IllegalArgumentException("Archive exceeds ClipMax's 128 MiB limit.")
+                    }
+                    zip.closeEntry()
+                }
+            }
+            if (!sawAnyEntry) {
+                return BackupVerificationResult(
+                    valid = false,
+                    itemCount = 0,
+                    verifiedItems = 0,
+                    formatVersion = formatVersion,
+                    hasManifest = false,
+                    totalContentBytes = 0L,
+                    errorMessage = "The selected archive is empty or not a valid ZIP file."
+                )
+            }
+            val stems = (binMetaByStem.keys + jsonMetaByStem.keys).toSet()
+            var verified = 0
+            for (stem in stems) {
+                val (meta, strictSize) = binMetaByStem[stem] ?: jsonMetaByStem[stem] ?: continue
+                val actualSize = contentSizes[meta.contentFile]
+                    ?: contentSizes["${meta.id}.txt"]
+                    ?: return BackupVerificationResult(
+                        valid = false,
+                        itemCount = stems.size,
+                        verifiedItems = verified,
+                        formatVersion = formatVersion,
+                        hasManifest = hasManifest,
+                        totalContentBytes = totalContentBytes,
+                        errorMessage = "Missing content entry for item '${meta.title}'."
+                    )
+                if (strictSize && actualSize != meta.sizeBytes) {
+                    return BackupVerificationResult(
+                        valid = false,
+                        itemCount = stems.size,
+                        verifiedItems = verified,
+                        formatVersion = formatVersion,
+                        hasManifest = hasManifest,
+                        totalContentBytes = totalContentBytes,
+                        errorMessage = "Size mismatch while verifying '${meta.title}'."
+                    )
+                }
+                verified++
+            }
+            if (manifestItemCount != null && manifestItemCount != verified) {
+                return BackupVerificationResult(
+                    valid = false,
+                    itemCount = manifestItemCount,
+                    verifiedItems = verified,
+                    formatVersion = formatVersion,
+                    hasManifest = true,
+                    totalContentBytes = totalContentBytes,
+                    errorMessage = "Verified item count ($verified) does not match manifest ($manifestItemCount)."
+                )
+            }
+            if (!hasManifest && stems.isEmpty()) {
+                return BackupVerificationResult(
+                    valid = false,
+                    itemCount = 0,
+                    verifiedItems = 0,
+                    formatVersion = formatVersion,
+                    hasManifest = false,
+                    totalContentBytes = totalContentBytes,
+                    errorMessage = "No ClipMax backup items or manifest were found in this archive."
+                )
+            }
+            BackupVerificationResult(
+                valid = true,
+                itemCount = manifestItemCount ?: verified,
+                verifiedItems = verified,
+                formatVersion = formatVersion,
+                hasManifest = hasManifest,
+                totalContentBytes = totalContentBytes,
+                errorMessage = null
+            )
+        } catch (e: Exception) {
+            BackupVerificationResult(
+                valid = false,
+                itemCount = 0,
+                verifiedItems = 0,
+                formatVersion = formatVersion,
+                hasManifest = hasManifest,
+                totalContentBytes = totalContentBytes,
+                errorMessage = e.message ?: "Archive verification failed."
+            )
         }
     }
 
     /** Merge a ClipMax ZIP backup, assigning a new stable ID if one already exists. */
-    fun restore(input: InputStream): Int {
-        val restored = synchronized(storeLock) {
+    fun restore(input: InputStream): Int = restoreDetailed(input).restoredCount
+
+    /**
+     * Merge a ClipMax ZIP backup (supports native `.bin`, web `.json`, and v2 `manifest.json`),
+     * preserving metadata, pins, lock flags, and optional item expiry timestamps.
+     */
+    fun restoreDetailed(input: InputStream): RestoreDetailedResult {
+        val result = synchronized(storeLock) {
             val staging = File(base, "restore-${UUID.randomUUID()}")
             check(staging.mkdirs()) { "Cannot create temporary restore storage." }
             var unpacked = 0L
+            var sawAnyEntry = false
+            val manifestExpiries = mutableMapOf<String, Long>()
+            val warnings = mutableListOf<String>()
+            var skippedCount = 0
+            val restoredExpiries = linkedMapOf<String, Long>()
+
             try {
                 ZipInputStream(BufferedInputStream(input, 32 * 1024)).use { zip ->
                     while (true) {
                         val entry = zip.nextEntry ?: break
-                        if (entry.isDirectory) { zip.closeEntry(); continue }
+                        sawAnyEntry = true
+                        if (entry.isDirectory) {
+                            zip.closeEntry()
+                            continue
+                        }
                         val safePath = entry.name
-                        val valid = safePath.matches(Regex("metadata/[A-Za-z0-9._-]{1,64}\\.(bin|json)")) ||
-                            safePath.matches(Regex("content/[A-Za-z0-9._-]{1,180}\\.txt"))
-                        if (!valid) throw IllegalArgumentException("This backup contains an unsupported file path.")
-                        val target = File(staging, safePath)
-                        target.parentFile?.mkdirs()
-                        val limit = if (safePath.startsWith("metadata/")) 4096L else MAX_ITEM_BYTES
-                        val copied = FileOutputStream(target).use { output -> copyBounded(zip, output, limit) }
-                        unpacked += copied
-                        if (unpacked > MAX_BACKUP_BYTES) throw IllegalArgumentException("The backup exceeds ClipMax's 128 MiB restore limit.")
+                        val isManifestJson = safePath == "manifest.json"
+                        val isManifestTxt = safePath == "manifest.txt"
+                        val isMeta = safePath.matches(Regex("metadata/[A-Za-z0-9._-]{1,64}\\.(bin|json)"))
+                        val isContent = safePath.matches(Regex("content/[A-Za-z0-9._-]{1,180}\\.txt"))
+                        if (!isManifestJson && !isManifestTxt && !isMeta && !isContent) {
+                            throw IllegalArgumentException("This backup contains an unsupported file path.")
+                        }
+                        if (isManifestJson) {
+                            val bytes = readBounded(zip, 2L * 1024L * 1024L)
+                            unpacked += bytes.size
+                            if (unpacked > MAX_BACKUP_BYTES) throw IllegalArgumentException("The backup exceeds ClipMax's 128 MiB restore limit.")
+                            parseManifestExpiries(String(bytes, StandardCharsets.UTF_8), manifestExpiries)
+                        } else if (isManifestTxt) {
+                            val copied = countStreamBounded(zip, 64L * 1024L)
+                            unpacked += copied
+                            if (unpacked > MAX_BACKUP_BYTES) throw IllegalArgumentException("The backup exceeds ClipMax's 128 MiB restore limit.")
+                        } else {
+                            val target = File(staging, safePath)
+                            target.parentFile?.mkdirs()
+                            val limit = if (isMeta) 16L * 1024L else MAX_ITEM_BYTES
+                            val copied = FileOutputStream(target).use { output -> copyBounded(zip, output, limit) }
+                            unpacked += copied
+                            if (unpacked > MAX_BACKUP_BYTES) throw IllegalArgumentException("The backup exceeds ClipMax's 128 MiB restore limit.")
+                        }
                         zip.closeEntry()
                     }
                 }
+                if (!sawAnyEntry) {
+                    throw IllegalArgumentException("The selected file is empty or not a valid ClipMax ZIP backup.")
+                }
+
                 val stagedMeta = File(staging, "metadata")
+                val metaFiles = stagedMeta.listFiles().orEmpty()
+                val groupedMeta = linkedMapOf<String, File>()
+                // Prefer binary metadata when both .bin and .json share a stem to avoid duplicate imports.
+                metaFiles.forEach { file ->
+                    if (!file.isFile) return@forEach
+                    when {
+                        file.name.endsWith(".bin") -> {
+                            groupedMeta[file.name.removeSuffix(".bin")] = file
+                        }
+                        file.name.endsWith(".json") -> {
+                            val stem = file.name.removeSuffix(".json")
+                            if (!groupedMeta.containsKey(stem)) {
+                                groupedMeta[stem] = file
+                            }
+                        }
+                    }
+                }
+
                 var count = 0
-                stagedMeta.listFiles().orEmpty().forEach { metaFile ->
-                    val archived = runCatching { readMetadata(metaFile) }.getOrNull() ?: return@forEach
-                    if (!safeContentName(archived.contentFile)) return@forEach
-                    val archivedContent = File(staging, "content/${archived.contentFile}")
-                    if (!archivedContent.isFile || archivedContent.length() > MAX_ITEM_BYTES) return@forEach
+                groupedMeta.values.forEach { metaFile ->
+                    val parsedPair = runCatching {
+                        if (metaFile.name.endsWith(".json")) {
+                            readJsonMetadataText(metaFile.readText(StandardCharsets.UTF_8))
+                        } else {
+                            readMetadata(metaFile) to null
+                        }
+                    }.getOrElse {
+                        skippedCount++
+                        warnings.add("Skipped invalid metadata entry: ${metaFile.name}")
+                        return@forEach
+                    }
+
+                    val archived = parsedPair.first
+                    val jsonExpiry = parsedPair.second
+                    if (!safeContentName(archived.contentFile)) {
+                        skippedCount++
+                        warnings.add("Skipped item with invalid content filename: ${archived.title}")
+                        return@forEach
+                    }
+                    val primaryContent = File(staging, "content/${archived.contentFile}")
+                    val fallbackContent = File(staging, "content/${archived.id}.txt")
+                    val archivedContent = when {
+                        primaryContent.isFile -> primaryContent
+                        fallbackContent.isFile -> fallbackContent
+                        else -> null
+                    }
+                    if (archivedContent == null || archivedContent.length() > MAX_ITEM_BYTES) {
+                        skippedCount++
+                        warnings.add("Skipped item with missing or oversized content: ${archived.title}")
+                        return@forEach
+                    }
+
                     val existing = getItem(archived.id)
                     val id = if (existing == null) archived.id else UUID.randomUUID().toString()
                     val newContentName = "$id-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}.txt"
                     val newContent = File(contentDir, newContentName)
                     val tempContent = File(contentDir, ".$newContentName.tmp")
                     FileInputStream(archivedContent).use { src ->
-                        FileOutputStream(tempContent).use { dst -> src.copyTo(dst, 32 * 1024); dst.fd.sync() }
+                        FileOutputStream(tempContent).use { dst ->
+                            src.copyTo(dst, 32 * 1024)
+                            dst.fd.sync()
+                        }
                     }
                     moveReplace(tempContent, newContent)
+                    val actualSize = newContent.length()
                     val restoredItem = archived.copy(
                         id = id,
                         title = if (existing == null) archived.title else "${archived.title} (restored)".take(200),
+                        sizeBytes = actualSize,
                         contentFile = newContentName
                     )
                     writeMetadataAtomic(restoredItem)
+                    val resolvedExpiry = jsonExpiry ?: manifestExpiries[archived.id]
+                    if (!restoredItem.pinned && !restoredItem.isExpiryLocked && resolvedExpiry != null && resolvedExpiry > 0L) {
+                        restoredExpiries[id] = resolvedExpiry
+                    }
                     count++
                 }
-                count
+
+                RestoreDetailedResult(
+                    restoredCount = count,
+                    skippedCount = skippedCount,
+                    restoredExpiries = restoredExpiries,
+                    warnings = warnings
+                )
             } finally {
                 staging.deleteRecursively()
             }
         }
-        if (restored > 0) notifyChanged()
-        return restored
+        if (result.restoredCount > 0) notifyChanged()
+        return result
+    }
+
+    /**
+     * Restore a ClipMax JSON backup (either top-level array `[...]` or `{"items":[...]}`)
+     * safely without using org.json so all backup paths remain JVM-testable.
+     */
+    fun restoreJsonBackup(input: InputStream): RestoreDetailedResult {
+        val rawBytes = readBounded(input, MAX_BACKUP_BYTES)
+        if (rawBytes.isEmpty()) {
+            throw IllegalArgumentException("The selected JSON file is empty.")
+        }
+        val text = String(rawBytes, StandardCharsets.UTF_8).trim()
+        if (text.isEmpty()) {
+            throw IllegalArgumentException("The selected JSON file is empty.")
+        }
+        val parsed = MiniJson.parse(text)
+        val rawList: List<*> = when (parsed) {
+            is List<*> -> parsed
+            is Map<*, *> -> (parsed["items"] as? List<*>)
+                ?: throw IllegalArgumentException("Unsupported JSON backup structure.")
+            else -> throw IllegalArgumentException("Unsupported JSON backup format.")
+        }
+        val result = synchronized(storeLock) {
+            var count = 0
+            var skipped = 0
+            val warnings = mutableListOf<String>()
+            val restoredExpiries = linkedMapOf<String, Long>()
+            for (entry in rawList) {
+                val map = entry as? Map<*, *>
+                if (map == null) {
+                    skipped++
+                    continue
+                }
+                val content = map["content"] as? String
+                if (content == null) {
+                    skipped++
+                    continue
+                }
+                val rawTitle = (map["title"] as? String).orEmpty().trim().ifEmpty { "Untitled" }.take(200)
+                val rawId = (map["id"] as? String)?.takeIf { safeId(it) }
+                val pinned = map["pinned"] as? Boolean ?: false
+                val isExpiryLocked = map["isExpiryLocked"] as? Boolean ?: false
+                val createdAt = (map["createdAt"] as? Number)?.toLong()?.takeIf { it > 0L } ?: System.currentTimeMillis()
+                val modifiedAt = (map["modifiedAt"] as? Number)?.toLong()?.takeIf { it > 0L } ?: createdAt
+                val expiresAt = (map["expiresAt"] as? Number)?.toLong()?.takeIf { it > 0L }
+                val existing = rawId?.let { getItem(it) }
+                val targetId = if (existing == null && rawId != null) rawId else UUID.randomUUID().toString()
+                val finalTitle = if (existing == null) rawTitle else "$rawTitle (restored)".take(200)
+
+                val saved = saveInternal(
+                    id = targetId,
+                    title = finalTitle,
+                    reader = StringReader(content),
+                    pinned = pinned,
+                    savedAt = createdAt,
+                    isExpiryLocked = isExpiryLocked
+                )
+                val adjusted = if (modifiedAt != saved.modifiedAt) {
+                    saved.copy(modifiedAt = modifiedAt).also(::writeMetadataAtomic)
+                } else {
+                    saved
+                }
+                if (!adjusted.pinned && !adjusted.isExpiryLocked && expiresAt != null) {
+                    restoredExpiries[adjusted.id] = expiresAt
+                }
+                count++
+            }
+            RestoreDetailedResult(
+                restoredCount = count,
+                skippedCount = skipped,
+                restoredExpiries = restoredExpiries,
+                warnings = warnings
+            )
+        }
+        if (result.restoredCount > 0) notifyChanged()
+        return result
     }
 
     fun saveDraft(itemId: String?, title: String, content: String) {
@@ -714,8 +1108,19 @@ class ClipStore(root: File) {
     }
 
     private fun readMetadata(file: File): ClipItem {
-        require(file.isFile && file.length() <= 4096L) { "Invalid metadata file." }
-        return DataInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
+        require(file.isFile && file.length() <= 16L * 1024L) { "Invalid metadata file." }
+        return FileInputStream(file).use { raw ->
+            readMetadataStream(BufferedInputStream(raw))
+        }
+    }
+
+    private fun readMetadataBytes(bytes: ByteArray): ClipItem {
+        require(bytes.size <= 16 * 1024) { "Invalid metadata size." }
+        return ByteArrayInputStream(bytes).use(::readMetadataStream)
+    }
+
+    private fun readMetadataStream(stream: InputStream): ClipItem {
+        return DataInputStream(stream).use { input ->
             require(input.readInt() == META_MAGIC) { "Unsupported metadata." }
             val version = input.readInt()
             require(version == META_VERSION_V1 || version == META_VERSION) { "Unsupported metadata version." }
@@ -742,6 +1147,70 @@ class ClipStore(root: File) {
             require(safeId(item.id) && item.title.length <= 200 && item.characterCount >= 0 &&
                 item.sizeBytes in 0..MAX_ITEM_BYTES && safeContentName(item.contentFile)) { "Invalid metadata values." }
             item
+        }
+    }
+
+    private fun readJsonMetadataText(text: String): Pair<ClipItem, Long?> {
+        val obj = MiniJson.parse(text) as? Map<*, *>
+            ?: throw IllegalArgumentException("Invalid JSON metadata object.")
+        val rawId = (obj["id"] as? String)?.trim().orEmpty()
+        require(safeId(rawId)) { "Invalid JSON metadata id." }
+        val title = ((obj["title"] as? String) ?: "Untitled").trim().ifEmpty { "Untitled" }.take(200)
+        val createdAt = (obj["createdAt"] as? Number)?.toLong()?.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val modifiedAt = (obj["modifiedAt"] as? Number)?.toLong()?.takeIf { it > 0L } ?: createdAt
+        val characterCount = (obj["characterCount"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0
+        val sizeBytes = (obj["sizeBytes"] as? Number)?.toLong()?.coerceIn(0L, MAX_ITEM_BYTES) ?: 0L
+        val pinned = obj["pinned"] as? Boolean ?: false
+        val isExpiryLocked = obj["isExpiryLocked"] as? Boolean ?: false
+        val contentFile = (obj["contentFile"] as? String)?.trim()?.takeIf { safeContentName(it) } ?: "$rawId.txt"
+        val expiresAt = (obj["expiresAt"] as? Number)?.toLong()?.takeIf { it > 0L }
+        val item = ClipItem(
+            id = rawId,
+            title = title,
+            createdAt = createdAt,
+            modifiedAt = modifiedAt,
+            characterCount = characterCount,
+            sizeBytes = sizeBytes,
+            pinned = pinned,
+            contentFile = contentFile,
+            isExpiryLocked = isExpiryLocked
+        )
+        return item to expiresAt
+    }
+
+    private fun buildBackupManifestJson(
+        createdAt: Long,
+        itemCount: Int,
+        totalContentBytes: Long,
+        expiries: Map<String, Long>
+    ): String {
+        val sb = StringBuilder(256)
+        sb.append('{')
+        sb.append("\"format\":\"").append(MiniJson.escape(BACKUP_FORMAT_NAME)).append("\",")
+        sb.append("\"backupVersion\":").append(BACKUP_FORMAT_VERSION).append(',')
+        sb.append("\"createdAt\":").append(createdAt).append(',')
+        sb.append("\"itemCount\":").append(itemCount).append(',')
+        sb.append("\"totalContentBytes\":").append(totalContentBytes).append(',')
+        sb.append("\"expiries\":{")
+        var first = true
+        expiries.forEach { (id, exp) ->
+            if (!first) sb.append(',')
+            first = false
+            sb.append('"').append(MiniJson.escape(id)).append("\":").append(exp)
+        }
+        sb.append("}}")
+        return sb.toString()
+    }
+
+    private fun parseManifestExpiries(jsonText: String, target: MutableMap<String, Long>) {
+        val root = runCatching { MiniJson.parse(jsonText) as? Map<*, *> }.getOrNull() ?: return
+        val expObj = root["expiries"] as? Map<*, *> ?: return
+        expObj.forEach { (k, v) ->
+            val id = k as? String ?: return@forEach
+            val exp = (v as? Number)?.toLong() ?: return@forEach
+            if (safeId(id) && exp > 0L) {
+                target[id] = exp
+            }
         }
     }
 
@@ -791,5 +1260,192 @@ class ClipStore(root: File) {
         }
         output.flush()
         return total
+    }
+
+    private fun countStreamBounded(input: InputStream, maxBytes: Long): Long {
+        var total = 0L
+        val buf = ByteArray(32 * 1024)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) throw IllegalArgumentException("File exceeds ClipMax's supported size limit.")
+        }
+        return total
+    }
+
+    /** Minimal pure-Kotlin RFC-8259 JSON serializer/parser safe under JVM unit tests without org.json. */
+    private object MiniJson {
+        fun escape(text: String): String {
+            val out = StringBuilder(text.length + 8)
+            for (ch in text) {
+                when (ch) {
+                    '"' -> out.append("\\\"")
+                    '\\' -> out.append("\\\\")
+                    '\b' -> out.append("\\b")
+                    '\u000C' -> out.append("\\f")
+                    '\n' -> out.append("\\n")
+                    '\r' -> out.append("\\r")
+                    '\t' -> out.append("\\t")
+                    else -> if (ch.code < 0x20) {
+                        out.append("\\u").append(ch.code.toString(16).padStart(4, '0'))
+                    } else {
+                        out.append(ch)
+                    }
+                }
+            }
+            return out.toString()
+        }
+
+        fun parse(text: String): Any? {
+            val parser = Parser(text)
+            val result = parser.readValue()
+            parser.skipWhitespace()
+            if (!parser.eof()) {
+                throw IllegalArgumentException("Unexpected trailing JSON content.")
+            }
+            return result
+        }
+
+        private class Parser(private val src: String) {
+            private var pos = 0
+
+            fun eof(): Boolean = pos >= src.length
+
+            fun skipWhitespace() {
+                while (pos < src.length && src[pos].isWhitespace()) pos++
+            }
+
+            fun readValue(): Any? {
+                skipWhitespace()
+                if (pos >= src.length) throw IllegalArgumentException("Unexpected end of JSON input.")
+                return when (val ch = src[pos]) {
+                    '{' -> readObject()
+                    '[' -> readArray()
+                    '"' -> readString()
+                    't' -> expectLiteral("true", true)
+                    'f' -> expectLiteral("false", false)
+                    'n' -> expectLiteral("null", null)
+                    '-', in '0'..'9' -> readNumber()
+                    else -> throw IllegalArgumentException("Unexpected JSON character '$ch' at $pos.")
+                }
+            }
+
+            private fun readObject(): Map<String, Any?> {
+                pos++ // '{'
+                skipWhitespace()
+                val map = linkedMapOf<String, Any?>()
+                if (pos < src.length && src[pos] == '}') {
+                    pos++
+                    return map
+                }
+                while (true) {
+                    skipWhitespace()
+                    if (pos >= src.length || src[pos] != '"') {
+                        throw IllegalArgumentException("Expected JSON object key at $pos.")
+                    }
+                    val key = readString()
+                    skipWhitespace()
+                    if (pos >= src.length || src[pos] != ':') {
+                        throw IllegalArgumentException("Expected ':' after JSON key at $pos.")
+                    }
+                    pos++
+                    val value = readValue()
+                    map[key] = value
+                    skipWhitespace()
+                    if (pos >= src.length) throw IllegalArgumentException("Unterminated JSON object.")
+                    when (src[pos]) {
+                        ',' -> pos++
+                        '}' -> {
+                            pos++
+                            return map
+                        }
+                        else -> throw IllegalArgumentException("Expected ',' or '}' at $pos.")
+                    }
+                }
+            }
+
+            private fun readArray(): List<Any?> {
+                pos++ // '['
+                skipWhitespace()
+                val list = mutableListOf<Any?>()
+                if (pos < src.length && src[pos] == ']') {
+                    pos++
+                    return list
+                }
+                while (true) {
+                    list.add(readValue())
+                    skipWhitespace()
+                    if (pos >= src.length) throw IllegalArgumentException("Unterminated JSON array.")
+                    when (src[pos]) {
+                        ',' -> pos++
+                        ']' -> {
+                            pos++
+                            return list
+                        }
+                        else -> throw IllegalArgumentException("Expected ',' or ']' at $pos.")
+                    }
+                }
+            }
+
+            private fun readString(): String {
+                pos++ // '"'
+                val sb = StringBuilder()
+                while (pos < src.length) {
+                    val ch = src[pos++]
+                    when (ch) {
+                        '"' -> return sb.toString()
+                        '\\' -> {
+                            if (pos >= src.length) throw IllegalArgumentException("Unterminated escape sequence.")
+                            when (val esc = src[pos++]) {
+                                '"', '\\', '/' -> sb.append(esc)
+                                'b' -> sb.append('\b')
+                                'f' -> sb.append('\u000C')
+                                'n' -> sb.append('\n')
+                                'r' -> sb.append('\r')
+                                't' -> sb.append('\t')
+                                'u' -> {
+                                    if (pos + 4 > src.length) throw IllegalArgumentException("Invalid unicode escape.")
+                                    val hex = src.substring(pos, pos + 4)
+                                    pos += 4
+                                    sb.append(hex.toInt(16).toChar())
+                                }
+                                else -> throw IllegalArgumentException("Invalid JSON escape '\\$esc'.")
+                            }
+                        }
+                        else -> sb.append(ch)
+                    }
+                }
+                throw IllegalArgumentException("Unterminated JSON string.")
+            }
+
+            private fun expectLiteral(literal: String, value: Any?): Any? {
+                if (!src.startsWith(literal, pos)) {
+                    throw IllegalArgumentException("Expected '$literal' at $pos.")
+                }
+                pos += literal.length
+                return value
+            }
+
+            private fun readNumber(): Number {
+                val start = pos
+                if (src[pos] == '-') pos++
+                while (pos < src.length && src[pos] in '0'..'9') pos++
+                var isFloat = false
+                if (pos < src.length && src[pos] == '.') {
+                    isFloat = true
+                    pos++
+                    while (pos < src.length && src[pos] in '0'..'9') pos++
+                }
+                if (pos < src.length && (src[pos] == 'e' || src[pos] == 'E')) {
+                    isFloat = true
+                    pos++
+                    if (pos < src.length && (src[pos] == '+' || src[pos] == '-')) pos++
+                    while (pos < src.length && src[pos] in '0'..'9') pos++
+                }
+                val token = src.substring(start, pos)
+                return if (isFloat) token.toDouble() else token.toLong()
+            }
+        }
     }
 }

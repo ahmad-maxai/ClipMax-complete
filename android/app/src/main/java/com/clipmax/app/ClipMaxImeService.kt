@@ -159,6 +159,7 @@ class ClipMaxImeService : InputMethodService() {
     private val manualShiftOverride: Boolean
         get() = shiftStateMachine.manualShiftOverride
     private var autoCapMode = AutoCapitalizationPolicy.CapMode.SENTENCES
+    private val doubleSpacePeriodController = AutoCapitalizationPolicy.DoubleSpacePeriodController()
     private var currentLayoutGeometry: KeyboardLayoutSpec.GeometryDp =
         KeyboardLayoutSpec.computeGeometryDp("normal", 800f, false, false)
 
@@ -1809,11 +1810,11 @@ class ClipMaxImeService : InputMethodService() {
             } else {
                 0xFFFFFFFF.toInt()
             }
-            val capsuleBorder = if (isNightMode) 0xD9FFFFFF.toInt() else 0xFF202124.toInt()
+            val capsuleBorder = if (isNightMode) 0xD9FFFFFF.toInt() else 0xFF211F1C.toInt()
             val capsuleFg = if (isNightMode) {
                 if (isClassicTheme) colorKeyText else colorAltPrimaryText
             } else {
-                0xFF202124.toInt()
+                0xFF211F1C.toInt()
             }
             background = roundedRipple(capsuleBg, dp(PasteUndoCapsuleSpec.CORNER_RADIUS_DP), capsuleBorder)
 
@@ -1870,7 +1871,7 @@ class ClipMaxImeService : InputMethodService() {
         val capsuleFg = if (isNightMode) {
             if (isClassicTheme) colorKeyText else colorAltPrimaryText
         } else {
-            0xFF202124.toInt()
+            0xFF211F1C.toInt()
         }
         val label = AppUiStrings.pasteCapsuleLabel(keyboardLanguage, config.action)
         val sig = ImeInputPipeline.ViewSignatureSpec.pasteCapsuleUiSignature(config, toolbarState, label, capsuleFg)
@@ -4162,7 +4163,7 @@ class ClipMaxImeService : InputMethodService() {
         val row4 = createKeyRow(isBottomRow = true)
         row4.addView(createModifierKey("?123") {
             dismissPasteUndoCapsule()
-            modeController.toSymbols()
+            modeController.toReturnNumericOrSymbols()
             renderKeyboardRows()
         }, keyLp(1.45f))
 
@@ -4204,7 +4205,7 @@ class ClipMaxImeService : InputMethodService() {
         val row4 = createKeyRow(isBottomRow = true)
         row4.addView(createModifierKey(uiSpec.symbolsToggleLabel) {
             dismissPasteUndoCapsule()
-            modeController.toSymbols()
+            modeController.toReturnNumericOrSymbols()
             renderKeyboardRows()
         }, keyLp(1.45f))
 
@@ -4426,12 +4427,37 @@ class ClipMaxImeService : InputMethodService() {
         attachKeyTouchFeedback(this, { handleSpacePress() })
     }
 
-    private fun createNumpadOperatorRail(operators: List<KeyboardLayoutSpec.NumpadKeySpec>): View = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
+    private fun createNumpadOperatorRail(
+        operators: List<KeyboardLayoutSpec.NumpadKeySpec>,
+        slotHeightPx: Int
+    ): View = FrameLayout(this).apply {
         background = roundedDrawable(colorModBg, keyCornerRadiusPx(), colorKeyBorder)
         clipToOutline = true
 
+        val scroll = android.widget.ScrollView(this@ClipMaxImeService).apply {
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(10))
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            isFillViewport = false
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val column = LinearLayout(this@ClipMaxImeService).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val touchSlopPx = ViewConfiguration.get(this@ClipMaxImeService).scaledTouchSlop.toFloat()
         val railCorner = (keyCornerRadiusPx() * 0.72f).coerceAtLeast(dp(4f))
+
         operators.forEach { spec ->
             val segment = FrameLayout(this@ClipMaxImeService).apply {
                 background = roundedRipple(0x00000000, railCorner, 0)
@@ -4448,13 +4474,63 @@ class ClipMaxImeService : InputMethodService() {
                 addView(tv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
                 val ch = spec.commitChar ?: spec.label
-                attachKeyTouchFeedback(
-                    keyView = this,
-                    onCommit = { handleGenericCharPress(ch) }
-                )
+                var downRawX = 0f
+                var downRawY = 0f
+                var activePointerId = MotionEvent.INVALID_POINTER_ID
+                var movedBeyondSlop = false
+
+                setOnTouchListener { v, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            activePointerId = event.getPointerId(0)
+                            downRawX = event.rawX
+                            downRawY = event.rawY
+                            movedBeyondSlop = false
+                            v.isPressed = true
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            if (activePointerId == MotionEvent.INVALID_POINTER_ID) return@setOnTouchListener false
+                            val dx = kotlin.math.abs(event.rawX - downRawX)
+                            val dy = kotlin.math.abs(event.rawY - downRawY)
+                            if (dx > touchSlopPx || dy > touchSlopPx) {
+                                movedBeyondSlop = true
+                                v.isPressed = false
+                            } else {
+                                val idx = event.findPointerIndex(activePointerId)
+                                val inside = idx >= 0 && isPointInKeyTouchSlop(v, event.getX(idx), event.getY(idx))
+                                v.isPressed = inside
+                            }
+                            !movedBeyondSlop
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            val idx = event.findPointerIndex(activePointerId).takeIf { it >= 0 } ?: 0
+                            val inside = isPointInKeyTouchSlop(v, event.getX(idx), event.getY(idx))
+                            val shouldCommit = !movedBeyondSlop && (v.isPressed || inside)
+                            activePointerId = MotionEvent.INVALID_POINTER_ID
+                            movedBeyondSlop = false
+                            v.isPressed = false
+                            if (shouldCommit) {
+                                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                handleGenericCharPress(ch)
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_OUTSIDE -> {
+                            activePointerId = MotionEvent.INVALID_POINTER_ID
+                            movedBeyondSlop = false
+                            v.isPressed = false
+                            true
+                        }
+                        else -> false
+                    }
+                }
             }
-            addView(segment, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            column.addView(segment, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, slotHeightPx))
         }
+
+        scroll.addView(column)
+        addView(scroll)
     }
 
     private fun createNumpadKey(spec: KeyboardLayoutSpec.NumpadKeySpec): View = when (spec.role) {
@@ -4562,7 +4638,11 @@ class ClipMaxImeService : InputMethodService() {
             }
         }
 
-        val leftRail = createNumpadOperatorRail(KeyboardLayoutSpec.NumpadLayoutSpec.OPERATOR_RAIL)
+        val slotHeightPx = (upperBlockH / 4f).toInt().coerceAtLeast(1)
+        val leftRail = createNumpadOperatorRail(
+            operators = KeyboardLayoutSpec.NumpadLayoutSpec.EXPANDED_OPERATOR_RAIL,
+            slotHeightPx = slotHeightPx
+        )
         upperBlock.addView(
             leftRail,
             LinearLayout.LayoutParams(0, upperBlockH, KeyboardLayoutSpec.NumpadLayoutSpec.LEFT_RAIL_WEIGHT).apply {
@@ -6007,28 +6087,35 @@ class ClipMaxImeService : InputMethodService() {
         dismissPasteUndoCapsule()
         dismissEmojiRemoveOverlay()
         shiftStateMachine.onNonLetterInput()
-        if (isEmojiPickerOpen && isMediaSearchTyping) {
+        doubleSpacePeriodController.reset()
+        val committed = if (isEmojiPickerOpen && isMediaSearchTyping) {
             mediaSearchQuery += emoji
             updateMediaSearchUI()
             renderMediaSearchStripResults()
+            true
         } else if (isFilterMode) {
             keyboardSearchQuery += emoji
             updateSearchUI()
             runKeyboardSearch()
+            true
         } else {
             val conn = currentInputConnection ?: return
             insertionHistory.invalidateImmediateBackspaceRevert()
             lastRevertOriginalWord = null
             clearTypingSuggestionsView()
-            if (commitTextSafely(conn, emoji, 1)) {
+            val didCommit = commitTextSafely(conn, emoji, 1)
+            if (didCommit) {
                 shadowEditor.onCommitText(emoji)
             }
             updateInsertionHistoryButtons()
             syncAutoCapitalization(preserveManualShift = false, predictedBeforeText = shadowEditor.beforeText(48))
+            didCommit
         }
-        recentEmojiHistory.record(emoji)
-        persistRecentEmojis()
-        refreshRecentEmojiSectionInPlace()
+        if (committed) {
+            recentEmojiHistory.record(emoji)
+            persistRecentEmojis()
+            refreshRecentEmojiSectionInPlace()
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -6898,14 +6985,17 @@ class ClipMaxImeService : InputMethodService() {
     private fun handleKaomojiPress(kaomoji: String) {
         dismissPasteUndoCapsule()
         shiftStateMachine.onNonLetterInput()
-        if (isEmojiPickerOpen && isMediaSearchTyping) {
+        doubleSpacePeriodController.reset()
+        val committed = if (isEmojiPickerOpen && isMediaSearchTyping) {
             mediaSearchQuery += kaomoji
             updateMediaSearchUI()
             renderMediaSearchStripResults()
+            true
         } else if (isFilterMode) {
             keyboardSearchQuery += kaomoji
             updateSearchUI()
             runKeyboardSearch()
+            true
         } else {
             val conn = currentInputConnection
             if (conn == null) {
@@ -6915,14 +7005,18 @@ class ClipMaxImeService : InputMethodService() {
             insertionHistory.invalidateImmediateBackspaceRevert()
             lastRevertOriginalWord = null
             clearTypingSuggestionsView()
-            if (commitTextSafely(conn, kaomoji, 1)) {
+            val didCommit = commitTextSafely(conn, kaomoji, 1)
+            if (didCommit) {
                 shadowEditor.onCommitText(kaomoji)
             }
             updateInsertionHistoryButtons()
             syncAutoCapitalization(preserveManualShift = false, predictedBeforeText = shadowEditor.beforeText(48))
+            didCommit
         }
-        recentKaomojiHistory.record(kaomoji)
-        persistRecentKaomojis()
+        if (committed) {
+            recentKaomojiHistory.record(kaomoji)
+            persistRecentKaomojis()
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -8315,6 +8409,7 @@ class ClipMaxImeService : InputMethodService() {
     // =========================================================================
     private fun handleLetterPress(char: String) {
         dismissPasteUndoCapsule()
+        doubleSpacePeriodController.reset()
         val letter = if (shiftState == 0) char.lowercase(Locale.ROOT) else char.uppercase(Locale.ROOT)
         if (isEmojiPickerOpen && isMediaSearchTyping) {
             mediaSearchQuery += letter
@@ -8346,6 +8441,7 @@ class ClipMaxImeService : InputMethodService() {
     private fun handleGenericCharPress(char: String) {
         dismissPasteUndoCapsule()
         shiftStateMachine.onNonLetterInput()
+        doubleSpacePeriodController.reset()
         if (isEmojiPickerOpen && isMediaSearchTyping) {
             mediaSearchQuery += char
             updateMediaSearchUI()
@@ -8382,15 +8478,48 @@ class ClipMaxImeService : InputMethodService() {
         dismissPasteUndoCapsule()
         shiftStateMachine.onNonLetterInput()
         if (isEmojiPickerOpen && isMediaSearchTyping) {
+            doubleSpacePeriodController.reset()
             mediaSearchQuery += " "
             updateMediaSearchUI()
             renderMediaSearchStripResults()
         } else if (isFilterMode) {
+            doubleSpacePeriodController.reset()
             keyboardSearchQuery += " "
             updateSearchUI()
             runKeyboardSearch()
         } else {
             val conn = currentInputConnection ?: return
+            if (!isPasswordTarget) {
+                val shouldConvert = doubleSpacePeriodController.onSpacePressed(
+                    nowMs = SystemClock.elapsedRealtime(),
+                    capMode = autoCapMode,
+                    beforeCursor = shadowEditor.beforeText(48)
+                )
+                if (shouldConvert) {
+                    suggestionGeneration.incrementAndGet()
+                    lastRevertOriginalWord = null
+                    insertionHistory.invalidateImmediateBackspaceRevert()
+                    val replaced = try {
+                        runCatching { conn.beginBatchEdit() }
+                        deleteSurroundingTextSafely(conn, 1, 0) &&
+                            commitTextSafely(conn, ". ", 1)
+                    } finally {
+                        runCatching { conn.endBatchEdit() }
+                    }
+                    if (replaced) {
+                        shadowEditor.onReplaceBeforeCursor(1, ". ")
+                        clearTypingSuggestionsView()
+                        updateInsertionHistoryButtons()
+                        syncAutoCapitalization(
+                            preserveManualShift = false,
+                            predictedBeforeText = shadowEditor.beforeText(48)
+                        )
+                        return
+                    }
+                }
+            } else {
+                doubleSpacePeriodController.reset()
+            }
             commitWordBoundaryWithIntelligence(conn, " ")
         }
     }
@@ -8398,6 +8527,7 @@ class ClipMaxImeService : InputMethodService() {
     private fun handleBackspace() {
         dismissPasteUndoCapsule()
         shiftStateMachine.onNonLetterInput()
+        doubleSpacePeriodController.reset()
         if (isEmojiPickerOpen && isMediaSearchTyping) {
             if (mediaSearchQuery.isNotEmpty()) {
                 mediaSearchQuery = EmojiInterfaceSpec.dropLastGrapheme(mediaSearchQuery)
@@ -8458,6 +8588,7 @@ class ClipMaxImeService : InputMethodService() {
 
     private fun handleEnterPress() {
         dismissPasteUndoCapsule()
+        doubleSpacePeriodController.reset()
         val resolution = resolveCurrentActionKey()
         shiftStateMachine.onNonLetterInput()
         if (isEmojiPickerOpen && isMediaSearchTyping) {
@@ -8508,7 +8639,7 @@ class ClipMaxImeService : InputMethodService() {
         val layer = activeShiftLayer
         if (layer != null && btn.background is RippleDrawable) {
             layer.setColor(bgCol)
-            layer.setStroke(dp(1), strokeCol)
+            layer.setStroke(KeyboardLayoutSpec.resolveKeyStrokeWidthPx(resources.displayMetrics.density), strokeCol)
             layer.invalidateSelf()
         } else {
             val fresh = roundedDrawable(bgCol, keyCornerRadiusPx(), strokeCol)
@@ -9011,6 +9142,7 @@ class ClipMaxImeService : InputMethodService() {
         )
         autoCapMode = AutoCapitalizationPolicy.resolveCapMode(attribute.inputType, isFilterMode)
         shiftStateMachine.onInputSessionReset()
+        doubleSpacePeriodController.reset()
 
         if (!preserveSession && (!restarting || hardFieldChanged)) {
             editorSessionId++
@@ -9092,6 +9224,7 @@ class ClipMaxImeService : InputMethodService() {
         super.onStartInputView(info, restarting)
         inputViewActive = true
         autoCapMode = AutoCapitalizationPolicy.resolveCapMode(info.inputType, isFilterMode)
+        doubleSpacePeriodController.reset()
         if (!restarting) {
             shiftStateMachine.clearManualOverride()
         } else {
@@ -9201,6 +9334,7 @@ class ClipMaxImeService : InputMethodService() {
 
         when (classification) {
             ImeInputPipeline.SelectionClassification.RANGE_SELECTED -> {
+                doubleSpacePeriodController.reset()
                 clearTypingSuggestionsView()
                 syncAutoCapitalization(preserveManualShift = false, predictedBeforeText = shadowEditor.beforeText(48))
                 scheduleEditorContextSync(
@@ -9210,6 +9344,7 @@ class ClipMaxImeService : InputMethodService() {
                 )
             }
             ImeInputPipeline.SelectionClassification.CURSOR_JUMP -> {
+                doubleSpacePeriodController.reset()
                 shiftStateMachine.onNonLetterInput()
                 insertionHistory.invalidateImmediateBackspaceRevert()
                 lastRevertOriginalWord = null
@@ -9394,6 +9529,7 @@ class ClipMaxImeService : InputMethodService() {
 
     override fun onFinishInput() {
         cancelActivePanelTransition(completeEndState = true)
+        doubleSpacePeriodController.reset()
         dismissLanguagePopup()
         dismissVariantPopup()
         dismissContextMenu(animate = false)
@@ -10503,7 +10639,7 @@ class ClipMaxImeService : InputMethodService() {
         bgColor: Int,
         cornerRadiusPx: Float,
         strokeColor: Int = 0,
-        strokeWidthPx: Int = dp(1)
+        strokeWidthPx: Int = KeyboardLayoutSpec.resolveKeyStrokeWidthPx(resources.displayMetrics.density)
     ): GradientDrawable {
         return GradientDrawable().apply {
             setColor(bgColor)
@@ -10521,7 +10657,7 @@ class ClipMaxImeService : InputMethodService() {
             isClassicTheme && isNightMode -> 0x332DD4BF
             isClassicTheme -> 0x330D9488
             isNightMode -> 0x24FFFFFF
-            else -> 0x1F202124
+            else -> 0x1F211F1C
         }
     ): RippleDrawable {
         val mask = roundedDrawable(0xFFFFFFFF.toInt(), cornerRadiusPx)
@@ -10540,7 +10676,7 @@ class ClipMaxImeService : InputMethodService() {
             isClassicTheme && isNightMode -> 0x332DD4BF
             isClassicTheme -> 0x330D9488
             isNightMode -> 0x24FFFFFF
-            else -> 0x1F202124
+            else -> 0x1F211F1C
         }
     ): RippleDrawable {
         val content = if (normalColor == 0 && strokeColor == 0) {

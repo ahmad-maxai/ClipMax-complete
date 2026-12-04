@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ArrowLeft,
   Copy,
@@ -24,7 +24,12 @@ import {
 } from "../lib/storage";
 import { formatBytes } from "../lib/chunker";
 import { downloadFile } from "../lib/backup";
-import { nativeCopy, nativeShare } from "../lib/nativeBridge";
+import {
+  isNativeAndroid,
+  nativeCopy,
+  nativeShare,
+  subscribeSafResult,
+} from "../lib/nativeBridge";
 import { useToast } from "./ui/Toast";
 import { cn } from "../lib/utils";
 import { getUiText, useAppLocale } from "../lib/i18n";
@@ -47,13 +52,42 @@ export function DetailsScreen({
   const locale = useAppLocale();
   const ui = getUiText(locale);
   const t = ui.details;
-  const { toast, success } = useToast();
+  const { toast, success, error } = useToast();
   const clip = items.find((c) => c.id === id);
 
   const [renaming, setRenaming] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [exportingTxt, setExportingTxt] = useState(false);
+
+  useEffect(() => {
+    return subscribeSafResult("export_txt", (detail) => {
+      setExportingTxt(false);
+      if (detail.status === "cancelled") {
+        toast(t.exportCancelledToast, { description: t.exportCancelledDesc });
+        return;
+      }
+      if (detail.status === "error") {
+        const desc =
+          detail.errorCode === "insufficient_storage"
+            ? t.exportInsufficientStorage
+            : detail.errorCode === "permission_denied"
+              ? t.exportPermissionDenied
+              : detail.errorMessage;
+        error(t.exportFailedToast, { description: desc });
+        return;
+      }
+      const name = detail.filename || "clip.txt";
+      const sizeStr =
+        typeof detail.bytesWritten === "number"
+          ? formatBytes(detail.bytesWritten)
+          : null;
+      success(t.exportedToast(name), {
+        description: sizeStr ? t.exportedVerifiedDesc(sizeStr) : t.exportedDesc,
+      });
+    });
+  }, [toast, success, error, t]);
 
   if (!clip) {
     return (
@@ -136,13 +170,36 @@ export function DetailsScreen({
   };
 
   // Export .txt file
-  const handleExportTxt = () => {
-    const blob = new Blob([clip.content], { type: "text/plain;charset=utf-8" });
-    const filename = `${clip.title.replace(/[/\\?%*:|"<>]/g, "_") || "clip"}.txt`;
-    downloadFile(blob, filename);
-    success(t.exportedToast(filename), {
-      description: t.exportedDesc,
-    });
+  const handleExportTxt = async () => {
+    if (exportingTxt) return;
+    const baseName = clip.title.replace(/[/\\?%*:|"<>]/g, "_").trim() || "clip";
+    const filename = `${baseName}.txt`;
+    if (isNativeAndroid() && window.ClipMaxNative?.startClipTextExport) {
+      setExportingTxt(true);
+      const started = window.ClipMaxNative.startClipTextExport(clip.id, filename);
+      if (!started) {
+        setExportingTxt(false);
+        error(t.exportFailedToast);
+      }
+      return;
+    }
+
+    try {
+      setExportingTxt(true);
+      const blob = new Blob([clip.content], { type: "text/plain;charset=utf-8" });
+      const res = await downloadFile(blob, filename);
+      if (res.status === "cancelled") {
+        toast(t.exportCancelledToast, { description: t.exportCancelledDesc });
+      } else {
+        success(t.exportedToast(res.filename), {
+          description: t.exportedVerifiedDesc(formatBytes(res.bytesWritten)),
+        });
+      }
+    } catch (err: any) {
+      error(t.exportFailedToast, { description: err?.message });
+    } finally {
+      setExportingTxt(false);
+    }
   };
 
   // Copy to clipboard
@@ -215,6 +272,7 @@ export function DetailsScreen({
     {
       label: t.actionExportTxt,
       icon: Download,
+      disabled: exportingTxt,
       onClick: handleExportTxt,
     },
     {
@@ -345,8 +403,9 @@ export function DetailsScreen({
             <button
               key={btn.label}
               type="button"
+              disabled={Boolean((btn as { disabled?: boolean }).disabled)}
               onClick={btn.onClick}
-              className="flex h-16 flex-col items-center justify-center gap-1.5 rounded-xl border border-border bg-surface text-xs font-medium text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring tap-target active:scale-[0.98]"
+              className="flex h-16 flex-col items-center justify-center gap-1.5 rounded-xl border border-border bg-surface text-xs font-medium text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring tap-target active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none"
             >
               <btn.icon className="h-4.5 w-4.5 text-muted-foreground group-hover:text-primary" />
               <span>{btn.label}</span>

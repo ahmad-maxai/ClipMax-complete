@@ -8,8 +8,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /**
  * JVM Unit tests verifying atomic persistence, full CRUD operations,
@@ -315,5 +321,189 @@ class ClipStoreTest {
         } finally {
             ClipStore.removeChangeListener(listener)
         }
+    }
+
+    @Test
+    fun testBackupWriteSummaryVerifyAndRestorePreservesMetadataAndExpiries() {
+        val longContent = ("ClipMax offline backup — 日本語 — 🚀\n").repeat(3_500)
+        val pinnedItem = store.save(null, "Pinned Snippet", "Secret phrase", pinned = true, isExpiryLocked = true)
+        val expiringItem = store.save(null, "Temporary Clip", "Expires soon ✅", pinned = false, isExpiryLocked = false)
+        val largeItem = store.save(null, "Large Archive Item", longContent, pinned = false)
+        val expiryAt = 1_900_000_000_000L
+
+        val zipBytesOut = ByteArrayOutputStream()
+        val summary = store.backupWithSummary(zipBytesOut, mapOf(expiringItem.id to expiryAt, pinnedItem.id to expiryAt))
+        val archiveBytes = zipBytesOut.toByteArray()
+
+        assertEquals(3, summary.itemCount)
+        assertEquals(ClipStore.BACKUP_FORMAT_VERSION, summary.backupVersion)
+        assertTrue(summary.totalContentBytes >= longContent.toByteArray(StandardCharsets.UTF_8).size)
+
+        // Verify manifest.json is written inside the archive
+        var hasManifestJson = false
+        ZipInputStream(ByteArrayInputStream(archiveBytes)).use { zin ->
+            while (true) {
+                val entry = zin.nextEntry ?: break
+                if (entry.name == "manifest.json") hasManifestJson = true
+                zin.closeEntry()
+            }
+        }
+        assertTrue(hasManifestJson)
+
+        val verification = store.verifyBackupArchive(ByteArrayInputStream(archiveBytes))
+        assertTrue(verification.valid)
+        assertTrue(verification.hasManifest)
+        assertEquals(3, verification.itemCount)
+        assertEquals(3, verification.verifiedItems)
+        assertEquals(ClipStore.BACKUP_FORMAT_VERSION, verification.formatVersion)
+
+        // Wipe and restore into clean store
+        store.deleteAll()
+        assertTrue(store.listItems().isEmpty())
+
+        val restoreRes = store.restoreDetailed(ByteArrayInputStream(archiveBytes))
+        assertEquals(3, restoreRes.restoredCount)
+        assertEquals(0, restoreRes.skippedCount)
+
+        // Non-pinned/non-locked item preserves expiry; pinned/locked does not restore ephemeral expiry
+        assertEquals(expiryAt, restoreRes.restoredExpiries[expiringItem.id])
+        assertNull(restoreRes.restoredExpiries[pinnedItem.id])
+
+        val restoredPinned = store.getItem(pinnedItem.id)!!
+        assertTrue(restoredPinned.pinned)
+        assertTrue(restoredPinned.isExpiryLocked)
+        assertEquals("Secret phrase", store.readContent(restoredPinned))
+
+        val restoredLarge = store.getItem(largeItem.id)!!
+        assertEquals(longContent, store.readContent(restoredLarge))
+    }
+
+    @Test
+    fun testVerifyBackupArchiveRejectsCorruptEmptyAndMissingEntries() {
+        val emptyVerification = store.verifyBackupArchive(ByteArrayInputStream(ByteArray(0)))
+        assertFalse(emptyVerification.valid)
+        assertNotNull(emptyVerification.errorMessage)
+
+        val item = store.save(null, "Check Integrity", "Expected body text", pinned = false)
+        val tamperedOut = ByteArrayOutputStream()
+        ZipOutputStream(tamperedOut).use { zip ->
+            val binBytes = ByteArrayOutputStream().also { out ->
+                // Reuse official backup to grab valid .bin header, then corrupt content payload size
+                val srcOut = ByteArrayOutputStream()
+                store.backup(srcOut)
+                ZipInputStream(ByteArrayInputStream(srcOut.toByteArray())).use { zin ->
+                    while (true) {
+                        val e = zin.nextEntry ?: break
+                        if (e.name.endsWith(".bin")) {
+                            zin.copyTo(out)
+                        }
+                        zin.closeEntry()
+                    }
+                }
+            }.toByteArray()
+            zip.putNextEntry(ZipEntry("metadata/${item.id}.bin"))
+            zip.write(binBytes)
+            zip.closeEntry()
+
+            zip.putNextEntry(ZipEntry("content/${item.contentFile}"))
+            zip.write("Short".toByteArray(StandardCharsets.UTF_8))
+            zip.closeEntry()
+        }
+
+        val mismatchResult = store.verifyBackupArchive(ByteArrayInputStream(tamperedOut.toByteArray()))
+        assertFalse(mismatchResult.valid)
+        assertTrue(mismatchResult.errorMessage!!.contains("Size mismatch"))
+    }
+
+    @Test
+    fun testRestoreDetailedHandlesCrossFormatJsonArchiveAndCollision() {
+        val existing = store.save(null, "Local Original", "Local text", pinned = false)
+
+        // Build cross-format archive containing web companion JSON metadata + binary duplicate stem
+        val crossZipOut = ByteArrayOutputStream()
+        ZipOutputStream(crossZipOut).use { zip ->
+            val jsonMeta = """
+                {
+                  "id": "${existing.id}",
+                  "title": "Web Backup Clip",
+                  "createdAt": 1700000001000,
+                  "modifiedAt": 1700000002000,
+                  "pinned": true,
+                  "isExpiryLocked": false,
+                  "sizeBytes": 17,
+                  "characterCount": 17,
+                  "contentFile": "web-clip.txt",
+                  "expiresAt": 1950000000000
+                }
+            """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+
+            zip.putNextEntry(ZipEntry("manifest.json"))
+            zip.write("""{"format":"clipmax-backup","backupVersion":2,"itemCount":1}""".toByteArray(StandardCharsets.UTF_8))
+            zip.closeEntry()
+
+            zip.putNextEntry(ZipEntry("metadata/${existing.id}.json"))
+            zip.write(jsonMeta)
+            zip.closeEntry()
+
+            zip.putNextEntry(ZipEntry("content/web-clip.txt"))
+            zip.write("Cross-format text".toByteArray(StandardCharsets.UTF_8))
+            zip.closeEntry()
+        }
+
+        val verify = store.verifyBackupArchive(ByteArrayInputStream(crossZipOut.toByteArray()))
+        assertTrue(verify.valid)
+        assertEquals(1, verify.itemCount)
+
+        val restored = store.restoreDetailed(ByteArrayInputStream(crossZipOut.toByteArray()))
+        assertEquals(1, restored.restoredCount)
+        assertEquals(0, restored.skippedCount)
+
+        val all = store.listItems()
+        assertEquals(2, all.size)
+        val added = all.first { it.id != existing.id }
+        assertTrue(added.pinned)
+        assertEquals("Cross-format text", store.readContent(added))
+        assertEquals(1950000000000L, restored.restoredExpiries[added.id])
+    }
+
+    @Test
+    fun testRestoreJsonBackupAndWriteTextToStreamingExport() {
+        val jsonPayload = """
+            {
+              "format": "clipmax-backup",
+              "items": [
+                {
+                  "id": "json-id-1",
+                  "title": "JSON Clip One",
+                  "content": "First offline JSON item — مرحبا",
+                  "pinned": true,
+                  "isExpiryLocked": true,
+                  "createdAt": 1700000100000,
+                  "modifiedAt": 1700000100000
+                },
+                {
+                  "id": "json-id-2",
+                  "title": "JSON Clip Two",
+                  "content": "Second item",
+                  "pinned": false,
+                  "expiresAt": 1960000000000
+                }
+              ]
+            }
+        """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+
+        val result = store.restoreJsonBackup(ByteArrayInputStream(jsonPayload))
+        assertEquals(2, result.restoredCount)
+        assertEquals(1960000000000L, result.restoredExpiries["json-id-2"])
+
+        val item1 = store.getItem("json-id-1")!!
+        assertTrue(item1.pinned)
+        assertTrue(item1.isExpiryLocked)
+
+        val exportedBytes = ByteArrayOutputStream()
+        val written = store.writeTextTo("json-id-1", exportedBytes)
+        val expectedText = "First offline JSON item — مرحبا"
+        assertEquals(expectedText.toByteArray(StandardCharsets.UTF_8).size.toLong(), written)
+        assertEquals(expectedText, String(exportedBytes.toByteArray(), StandardCharsets.UTF_8))
     }
 }

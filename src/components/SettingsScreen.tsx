@@ -36,7 +36,7 @@ import { formatBytes } from "../lib/chunker";
 import { createZipBackup, restoreZipBackup, downloadFile } from "../lib/backup";
 import { useToast } from "./ui/Toast";
 import { cn } from "../lib/utils";
-import { isNativeAndroid } from "../lib/nativeBridge";
+import { isNativeAndroid, subscribeSafResult } from "../lib/nativeBridge";
 import { OnboardingState } from "../lib/onboarding";
 import { KeyboardOnboardingGuide } from "./KeyboardOnboardingGuide";
 import { AboutClipMaxModal } from "./AboutClipMaxModal";
@@ -151,6 +151,59 @@ export function SettingsScreen({
       flushPendingCustomDuration();
     };
   }, []);
+
+  useEffect(() => {
+    return subscribeSafResult(["backup_zip", "restore"], (detail) => {
+      setIsProcessingBackup(false);
+      if (detail.op === "backup_zip") {
+        if (detail.status === "cancelled") {
+          toast(t.backupCancelledTitle, { description: t.backupCancelledDesc });
+          return;
+        }
+        if (detail.status === "error") {
+          const desc =
+            detail.errorCode === "insufficient_storage"
+              ? t.backupInsufficientStorage
+              : detail.errorCode === "permission_denied"
+                ? t.backupPermissionDenied
+                : detail.errorMessage;
+          error(t.backupFailed, { description: desc });
+          return;
+        }
+        const count = detail.verifiedItems ?? detail.itemCount ?? items.length;
+        const byteSize =
+          typeof detail.bytesWritten === "number" && detail.bytesWritten > 0
+            ? detail.bytesWritten
+            : (detail.totalContentBytes ?? 0);
+        success(t.backupCreatedTitle, {
+          description: t.backupCreatedDesc(count, formatBytes(byteSize)),
+        });
+        return;
+      }
+
+      if (detail.op === "restore") {
+        if (detail.status === "cancelled") {
+          toast(t.restoreCancelledTitle, { description: t.restoreCancelledDesc });
+          return;
+        }
+        if (detail.status === "error") {
+          const desc =
+            detail.errorCode === "permission_denied"
+              ? t.backupPermissionDenied
+              : detail.errorMessage || ui.library.restoreFailedDesc;
+          error(ui.library.restoreFailed, { description: desc });
+          return;
+        }
+        const count = detail.restoredCount ?? 0;
+        const warnings = detail.warnings ?? [];
+        success(ui.library.restoredBackup(count), {
+          description: warnings.length
+            ? ui.library.restoreWarnings(warnings.join(", "))
+            : t.restoredZipClean,
+        });
+      }
+    });
+  }, [toast, success, error, t, ui.library, items.length]);
 
   const handleSelectPreset = (r: Retention) => {
     clearPendingCustomDuration();
@@ -293,19 +346,51 @@ export function SettingsScreen({
 
   // Export ZIP backup
   const handleExportBackup = async () => {
+    if (isProcessingBackup) return;
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const filename = `clipmax-backup-${dateStr}.zip`;
+    if (isNativeAndroid() && window.ClipMaxNative?.startBackupZipExport) {
+      setIsProcessingBackup(true);
+      const started = window.ClipMaxNative.startBackupZipExport(filename);
+      if (!started) {
+        setIsProcessingBackup(false);
+        error(t.backupFailed);
+      }
+      return;
+    }
+
     try {
       setIsProcessingBackup(true);
       const blob = await createZipBackup(items);
-      const dateStr = new Date().toISOString().slice(0, 10);
-      downloadFile(blob, `clipmax-backup-${dateStr}.zip`);
-      success(t.backupCreatedTitle, {
-        description: t.backupCreatedDesc(items.length, formatBytes(blob.size)),
-      });
+      const res = await downloadFile(blob, filename);
+      if (res.status === "cancelled") {
+        toast(t.backupCancelledTitle, { description: t.backupCancelledDesc });
+      } else {
+        success(t.backupCreatedTitle, {
+          description: t.backupCreatedDesc(items.length, formatBytes(res.bytesWritten)),
+        });
+      }
     } catch (err: any) {
       error(t.backupFailed, { description: err?.message });
     } finally {
       setIsProcessingBackup(false);
     }
+  };
+
+  const handleTriggerRestore = () => {
+    if (isProcessingBackup) return;
+    if (isNativeAndroid() && window.ClipMaxNative?.startBackupRestore) {
+      setIsProcessingBackup(true);
+      const started = window.ClipMaxNative.startBackupRestore();
+      if (!started) {
+        setIsProcessingBackup(false);
+        error(ui.library.restoreFailed, {
+          description: ui.library.restoreFailedDesc,
+        });
+      }
+      return;
+    }
+    zipInputRef.current?.click();
   };
 
   // Restore ZIP or JSON backup
@@ -728,7 +813,7 @@ export function SettingsScreen({
               className="flex-1"
               variant="outline"
               disabled={isProcessingBackup}
-              onClick={() => zipInputRef.current?.click()}
+              onClick={handleTriggerRestore}
             >
               <ArchiveRestore className="h-4 w-4" />
               {t.restoreZip}

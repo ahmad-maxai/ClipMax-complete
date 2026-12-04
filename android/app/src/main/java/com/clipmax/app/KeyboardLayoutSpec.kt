@@ -241,11 +241,11 @@ internal object KeyboardLayoutSpec {
 
     /**
      * Pure JVM state machine governing ClipMax three-mode keyboard navigation:
-     * - ALPHA (?123) -> SYMBOLS
+     * - ALPHA (?123 / return key) -> SYMBOLS or restores prior NUMPAD / SYMBOLS_EXT context
      * - SYMBOLS (12 34) -> NUMPAD
      * - SYMBOLS (ABC) -> ALPHA
      * - SYMBOLS (=\<) <-> SYMBOLS_EXT (?123 / ABC)
-     * - NUMPAD (ABC) -> ALPHA
+     * - NUMPAD (ABC) -> ALPHA (remembers NUMPAD return context)
      * - NUMPAD (!?#) -> SYMBOLS
      *
      * Auto-activates NUMPAD when focusing numeric EditorInfo fields and restores ALPHA when
@@ -257,21 +257,54 @@ internal object KeyboardLayoutSpec {
             private set
 
         private var preSearchMode: KeyboardMode? = null
+        private var returnNumericMode: KeyboardMode? = null
+
+        fun hasPendingNumericReturn(): Boolean = returnNumericMode != null
 
         fun toAlpha() {
+            returnNumericMode = if (
+                currentMode == KeyboardMode.NUMPAD || currentMode == KeyboardMode.SYMBOLS_EXT
+            ) {
+                currentMode
+            } else {
+                null
+            }
             currentMode = KeyboardMode.ALPHA
         }
 
         fun toSymbols() {
+            returnNumericMode = null
             currentMode = KeyboardMode.SYMBOLS
         }
 
         fun toSymbolsExt() {
+            returnNumericMode = null
             currentMode = KeyboardMode.SYMBOLS_EXT
         }
 
         fun toNumpad() {
+            returnNumericMode = null
             currentMode = KeyboardMode.NUMPAD
+        }
+
+        fun toReturnNumericOrSymbols() {
+            val target = returnNumericMode
+            returnNumericMode = null
+            currentMode = when (target) {
+                KeyboardMode.NUMPAD -> KeyboardMode.NUMPAD
+                KeyboardMode.SYMBOLS_EXT -> KeyboardMode.SYMBOLS_EXT
+                else -> KeyboardMode.SYMBOLS
+            }
+        }
+
+        fun accessKeyLabelFor(mode: KeyboardMode, language: String?): String {
+            val langUi = languageUiSpec(language)
+            return when (mode) {
+                KeyboardMode.SYMBOLS -> "=\\<"
+                KeyboardMode.SYMBOLS_EXT -> langUi.symbolsToggleLabel
+                KeyboardMode.NUMPAD -> "!?#"
+                KeyboardMode.ALPHA -> langUi.symbolsToggleLabel
+            }
         }
 
         fun enterSearchClips() {
@@ -295,6 +328,7 @@ internal object KeyboardLayoutSpec {
             isFilterMode: Boolean = false
         ) {
             if (!restarting) {
+                returnNumericMode = null
                 val targetMode = if (InputFieldPolicy.shouldAutoActivateNumpad(capabilities, isFilterMode = false)) {
                     KeyboardMode.NUMPAD
                 } else {
@@ -312,6 +346,7 @@ internal object KeyboardLayoutSpec {
 
         fun onWindowHiddenReset() {
             preSearchMode = null
+            returnNumericMode = null
             currentMode = KeyboardMode.ALPHA
         }
     }
@@ -402,6 +437,46 @@ internal object KeyboardLayoutSpec {
             NumpadKeySpec("/", "/", NumpadKeyRole.OPERATOR, 1f, "Divide")
         )
 
+        /**
+         * Vertically scrollable left operator/symbol panel inside the fixed-height numeric keypad.
+         * The first 4 visible items match [OPERATOR_RAIL] (+, −, *, /) identically at rest;
+         * scrolling vertically reveals brackets, math operators, currencies, and punctuation.
+         */
+        val EXPANDED_OPERATOR_RAIL: List<NumpadKeySpec> = OPERATOR_RAIL + listOf(
+            NumpadKeySpec("(", "(", NumpadKeyRole.OPERATOR, 1f, "Left parenthesis"),
+            NumpadKeySpec(")", ")", NumpadKeyRole.OPERATOR, 1f, "Right parenthesis"),
+            NumpadKeySpec("[", "[", NumpadKeyRole.OPERATOR, 1f, "Left bracket"),
+            NumpadKeySpec("]", "]", NumpadKeyRole.OPERATOR, 1f, "Right bracket"),
+            NumpadKeySpec("{", "{", NumpadKeyRole.OPERATOR, 1f, "Left brace"),
+            NumpadKeySpec("}", "}", NumpadKeyRole.OPERATOR, 1f, "Right brace"),
+            NumpadKeySpec("<", "<", NumpadKeyRole.OPERATOR, 1f, "Less than"),
+            NumpadKeySpec(">", ">", NumpadKeyRole.OPERATOR, 1f, "Greater than"),
+            NumpadKeySpec("\u00F7", "\u00F7", NumpadKeyRole.OPERATOR, 1f, "Division sign"),
+            NumpadKeySpec("\u00D7", "\u00D7", NumpadKeyRole.OPERATOR, 1f, "Multiplication sign"),
+            NumpadKeySpec("^", "^", NumpadKeyRole.OPERATOR, 1f, "Caret"),
+            NumpadKeySpec("\u221A", "\u221A", NumpadKeyRole.OPERATOR, 1f, "Square root"),
+            NumpadKeySpec("\u00B1", "\u00B1", NumpadKeyRole.OPERATOR, 1f, "Plus-minus"),
+            NumpadKeySpec("\u2248", "\u2248", NumpadKeyRole.OPERATOR, 1f, "Approximately equal"),
+            NumpadKeySpec("\u2260", "\u2260", NumpadKeyRole.OPERATOR, 1f, "Not equal"),
+            NumpadKeySpec("\u2264", "\u2264", NumpadKeyRole.OPERATOR, 1f, "Less than or equal"),
+            NumpadKeySpec("\u2265", "\u2265", NumpadKeyRole.OPERATOR, 1f, "Greater than or equal"),
+            NumpadKeySpec("\u00B0", "\u00B0", NumpadKeyRole.OPERATOR, 1f, "Degree"),
+            NumpadKeySpec("$", "$", NumpadKeyRole.OPERATOR, 1f, "Dollar"),
+            NumpadKeySpec("\u20AC", "\u20AC", NumpadKeyRole.OPERATOR, 1f, "Euro"),
+            NumpadKeySpec("\u00A3", "\u00A3", NumpadKeyRole.OPERATOR, 1f, "Pound"),
+            NumpadKeySpec("\u00A5", "\u00A5", NumpadKeyRole.OPERATOR, 1f, "Yen"),
+            NumpadKeySpec("#", "#", NumpadKeyRole.OPERATOR, 1f, "Hash"),
+            NumpadKeySpec("@", "@", NumpadKeyRole.OPERATOR, 1f, "At sign"),
+            NumpadKeySpec("&", "&", NumpadKeyRole.OPERATOR, 1f, "Ampersand"),
+            NumpadKeySpec(":", ":", NumpadKeyRole.OPERATOR, 1f, "Colon"),
+            NumpadKeySpec(";", ";", NumpadKeyRole.OPERATOR, 1f, "Semicolon"),
+            NumpadKeySpec("!", "!", NumpadKeyRole.OPERATOR, 1f, "Exclamation mark"),
+            NumpadKeySpec("?", "?", NumpadKeyRole.OPERATOR, 1f, "Question mark"),
+            NumpadKeySpec("_", "_", NumpadKeyRole.OPERATOR, 1f, "Underscore"),
+            NumpadKeySpec("~", "~", NumpadKeyRole.OPERATOR, 1f, "Tilde"),
+            NumpadKeySpec("|", "|", NumpadKeyRole.OPERATOR, 1f, "Vertical bar")
+        )
+
         val NUMBER_ROWS: List<List<NumpadKeySpec>> = listOf(
             listOf(
                 NumpadKeySpec("1", "1", NumpadKeyRole.DIGIT, 1f, "1"),
@@ -487,91 +562,91 @@ internal object KeyboardLayoutSpec {
             colorBg = when {
                 isClassic && !isNight -> 0xFFECEFF1.toInt()
                 isClassic -> 0xFF151C18.toInt()
-                !isNight -> 0xFFF1F3F4.toInt()
-                else -> 0xFF202124.toInt()
+                !isNight -> 0xFFF3F1ED.toInt()
+                else -> 0xFF1E1D1B.toInt()
             },
             colorKeyBg = when {
                 isClassic && !isNight -> 0xFFFFFFFF.toInt()
                 isClassic -> 0xFF223029.toInt()
-                !isNight -> 0xFFFFFFFF.toInt()
-                else -> 0xFF3C4043.toInt()
+                !isNight -> 0xFFFFFEFC.toInt()
+                else -> 0xFF3D3B37.toInt()
             },
             colorKeyBorder = when {
                 isClassic && !isNight -> 0xFFD1D9D4.toInt()
                 isClassic -> 0xFF2C3D35.toInt()
-                !isNight -> 0xFFDADCE0.toInt()
-                else -> 0x1FFFFFFF.toInt() // ~12% white micro-border
+                !isNight -> 0x14000000.toInt() // ~8% subtle hairline border
+                else -> 0x0FFFFFFF.toInt() // ~6% subtle warm micro-border
             },
             colorKeyText = when {
                 isClassic && !isNight -> 0xFF111827.toInt()
                 isClassic -> 0xFFEAF1ED.toInt()
-                !isNight -> 0xFF202124.toInt()
-                else -> 0xFFE8EAED.toInt()
+                !isNight -> 0xFF211F1C.toInt()
+                else -> 0xFFEDEBE7.toInt()
             },
             colorModBg = when {
                 isClassic && !isNight -> 0xFFDFE5E1.toInt()
                 isClassic -> 0xFF1A2520.toInt()
-                !isNight -> 0xFFDCE1E7.toInt()
-                else -> 0xFF5F6368.toInt()
+                !isNight -> 0xFFE2DFD8.toInt()
+                else -> 0xFF53504B.toInt()
             },
             colorModText = when {
                 isClassic && !isNight -> 0xFF374151.toInt()
                 isClassic -> 0xFF9CB3A9.toInt()
-                !isNight -> 0xFF3C4043.toInt()
-                else -> 0xFFE8EAED.toInt()
+                !isNight -> 0xFF3E3B36.toInt()
+                else -> 0xFFEDEBE7.toInt()
             },
             colorAccent = when {
                 isClassic && isNight -> 0xFF2DD4BF.toInt()
                 isClassic -> 0xFF0D9488.toInt()
-                !isNight -> 0xFF202124.toInt()
-                else -> 0xFFE8EAED.toInt()
+                !isNight -> 0xFF211F1C.toInt()
+                else -> 0xFFEDEBE7.toInt()
             },
             colorAccentText = when {
                 isClassic && isNight -> 0xFF0A1F18.toInt()
                 isClassic -> 0xFFFFFFFF.toInt()
                 !isNight -> 0xFFFFFFFF.toInt()
-                else -> 0xFF202124.toInt()
+                else -> 0xFF1E1D1B.toInt()
             },
             colorHintText = when {
                 isClassic && isNight -> 0xFF7A8E85.toInt()
                 isClassic -> 0xFF8A9992.toInt()
-                !isNight -> 0xFF5F6368.toInt()
-                else -> 0xFF9AA0A6.toInt()
+                !isNight -> 0xFF66625B.toInt()
+                else -> 0xFFA19D96.toInt()
             },
             colorChipBg = when {
                 isClassic && isNight -> 0xFF1E2C26.toInt()
                 isClassic -> 0xFFFFFFFF.toInt()
-                !isNight -> 0xFFFFFFFF.toInt()
-                else -> 0xFF303134.toInt()
+                !isNight -> 0xFFFFFEFC.toInt()
+                else -> 0xFF2B2A27.toInt()
             },
             colorChipBorder = when {
                 isClassic && isNight -> 0xFF2C3D35.toInt()
                 isClassic -> 0xFFD1D9D4.toInt()
-                !isNight -> 0xFFDADCE0.toInt()
-                else -> 0x1FFFFFFF.toInt() // ~12% white micro-border
+                !isNight -> 0x14000000.toInt()
+                else -> 0x0FFFFFFF.toInt()
             },
             colorSnippetBg = when {
                 isClassic && isNight -> 0xFF141C18.toInt()
                 isClassic -> 0xFFF3F6F4.toInt()
-                !isNight -> 0xFFF8F9FA.toInt()
-                else -> 0xFF303134.toInt()
+                !isNight -> 0xFFF8F6F2.toInt()
+                else -> 0xFF2B2A27.toInt()
             },
             colorSnippetBorder = when {
                 isClassic && isNight -> 0xFF23322B.toInt()
                 isClassic -> 0xFFE2E8E4.toInt()
-                !isNight -> 0xFFE1E3E6.toInt()
-                else -> 0x1FFFFFFF.toInt() // ~12% white micro-border
+                !isNight -> 0x10000000.toInt()
+                else -> 0x0FFFFFFF.toInt()
             },
             colorActiveTabBg = when {
                 isClassic && isNight -> 0xFF1A3A32.toInt()
                 isClassic -> 0xFFCCFBF1.toInt()
-                !isNight -> 0xFFE0E5EB.toInt()
-                else -> 0xFF484C52.toInt()
+                !isNight -> 0xFFDCD8D0.toInt()
+                else -> 0xFF4B4843.toInt()
             },
             colorActiveTabText = when {
                 isClassic && isNight -> 0xFF2DD4BF.toInt()
                 isClassic -> 0xFF0F766E.toInt()
-                !isNight -> 0xFF202124.toInt()
+                !isNight -> 0xFF211F1C.toInt()
                 else -> 0xFFFFFFFF.toInt()
             },
             colorDangerText = when {
@@ -583,26 +658,26 @@ internal object KeyboardLayoutSpec {
             colorAltDeepBg = when {
                 isClassic && !isNight -> 0xFFE9EFEA.toInt()
                 isClassic -> 0xFF141C18.toInt()
-                !isNight -> 0xFFE8EAED.toInt()
-                else -> 0xFF303134.toInt()
+                !isNight -> 0xFFEAE7E1.toInt()
+                else -> 0xFF2B2A27.toInt()
             },
             colorAltPrimaryBg = when {
                 isClassic && !isNight -> 0xFFDFE5E1.toInt()
                 isClassic -> 0xFF1A2520.toInt()
-                !isNight -> 0xFFFFFFFF.toInt()
-                else -> 0xFF3C4043.toInt()
+                !isNight -> 0xFFFFFEFC.toInt()
+                else -> 0xFF3D3B37.toInt()
             },
             colorAltPrimaryText = when {
                 isClassic && !isNight -> 0xFF111827.toInt()
                 isClassic -> 0xFFEAF1ED.toInt()
-                !isNight -> 0xFF202124.toInt()
-                else -> 0xFFE8EAED.toInt()
+                !isNight -> 0xFF211F1C.toInt()
+                else -> 0xFFEDEBE7.toInt()
             },
             colorToolbarBg = when {
                 isClassic && !isNight -> 0xFFECEFF1.toInt()
                 isClassic -> 0xFF151C18.toInt()
-                !isNight -> 0xFFE8EAED.toInt()
-                else -> 0xFF303134.toInt()
+                !isNight -> 0xFFEAE7E1.toInt()
+                else -> 0xFF2B2A27.toInt()
             }
         )
     }
@@ -742,12 +817,17 @@ internal object KeyboardLayoutSpec {
         if (palette.isNightMode) 0x14FFFFFF.toInt() else 0x16000000.toInt()
 
     /**
-     * Ultra-thin hairline stroke width (< 1dp) for the floating key-preview popup ONLY.
+     * Ultra-thin hairline stroke width (< 1dp) for keys, pills, cards, and key-preview popups.
      */
-    fun resolveKeyPopupStrokeWidthPx(density: Float): Int {
+    fun resolveKeyStrokeWidthPx(density: Float): Int {
         val safeDensity = if (density > 0f) density else 1f
         return (safeDensity * 0.45f).toInt().coerceIn(1, 2)
     }
+
+    /**
+     * Ultra-thin hairline stroke width (< 1dp) for the floating key-preview popup.
+     */
+    fun resolveKeyPopupStrokeWidthPx(density: Float): Int = resolveKeyStrokeWidthPx(density)
 
     data class KeyHitBox(
         val left: Int,

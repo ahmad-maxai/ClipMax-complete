@@ -53,13 +53,13 @@ class SecondaryToolbarSpecTest {
         )
 
         val graphite = SecondaryToolbarSpec.resolvePalette(isNightMode = true, isClassicTheme = false)
-        assertEquals(0xFF303134.toInt(), graphite.toolbarBg)
+        assertEquals(0xFF2B2A27.toInt(), graphite.toolbarBg)
         assertEquals(0xFFFFFFFF.toInt(), graphite.backCircleBg)
-        assertEquals(0xFF111111.toInt(), graphite.backIconFg)
-        assertEquals(0xFFE8EAED.toInt(), graphite.centerIconFg)
-        assertEquals(0xFF3C4043.toInt(), graphite.globeCircleBg)
-        assertEquals(0x1FFFFFFF.toInt(), graphite.globeCircleBorder)
-        assertEquals(0xFFE8EAED.toInt(), graphite.globeIconFg)
+        assertEquals(0xFF141312.toInt(), graphite.backIconFg)
+        assertEquals(0xFFEDEBE7.toInt(), graphite.centerIconFg)
+        assertEquals(0xFF3D3B37.toInt(), graphite.globeCircleBg)
+        assertEquals(0x0FFFFFFF.toInt(), graphite.globeCircleBorder)
+        assertEquals(0xFFEDEBE7.toInt(), graphite.globeIconFg)
 
         val classicDark = SecondaryToolbarSpec.resolvePalette(isNightMode = true, isClassicTheme = true)
         assertEquals(0xFF151C18.toInt(), classicDark.toolbarBg)
@@ -71,10 +71,10 @@ class SecondaryToolbarSpecTest {
         assertNotEquals(classicLight.centerIconFg, classicLight.toolbarBg)
 
         val neutralLight = SecondaryToolbarSpec.resolvePalette(isNightMode = false, isClassicTheme = false)
-        assertEquals(0xFFE8EAED.toInt(), neutralLight.toolbarBg)
-        assertEquals(0xFF202124.toInt(), neutralLight.backCircleBg)
+        assertEquals(0xFFEAE7E1.toInt(), neutralLight.toolbarBg)
+        assertEquals(0xFF211F1C.toInt(), neutralLight.backCircleBg)
         assertEquals(0xFFFFFFFF.toInt(), neutralLight.backIconFg)
-        assertEquals(0xFF202124.toInt(), neutralLight.centerIconFg)
+        assertEquals(0xFF211F1C.toInt(), neutralLight.centerIconFg)
         assertNotEquals(neutralLight.toolbarBg, neutralLight.centerIconFg)
     }
 }

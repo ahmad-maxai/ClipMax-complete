@@ -152,4 +152,50 @@ class AutoCapitalizationPolicyTest {
         assertEquals(0, sm.shiftState)
         assertFalse(sm.manualShiftOverride)
     }
+
+    @Test
+    fun testDoubleSpacePeriodControllerConversionsAndResets() {
+        val dsp = AutoCapitalizationPolicy.DoubleSpacePeriodController(timeoutMs = 500L)
+
+        // 1. First space starts timer and does NOT convert
+        assertFalse(dsp.onSpacePressed(1000L, AutoCapitalizationPolicy.CapMode.SENTENCES, "hello"))
+        // Second space within 500ms after "hello " converts to ". "
+        assertTrue(dsp.onSpacePressed(1250L, AutoCapitalizationPolicy.CapMode.SENTENCES, "hello "))
+
+        // 2. Third immediate space after ". " does not double-period
+        assertFalse(dsp.onSpacePressed(1400L, AutoCapitalizationPolicy.CapMode.SENTENCES, "hello. "))
+
+        // 3. Expired (> 500ms) second space does NOT convert
+        dsp.reset()
+        assertFalse(dsp.onSpacePressed(2000L, AutoCapitalizationPolicy.CapMode.SENTENCES, "world"))
+        assertFalse(dsp.onSpacePressed(2650L, AutoCapitalizationPolicy.CapMode.SENTENCES, "world "))
+
+        // 4. Multiple trailing spaces / punctuation / start of field rejected
+        assertFalse(dsp.isEligiblePrefix(""))
+        assertFalse(dsp.isEligiblePrefix(" "))
+        assertFalse(dsp.isEligiblePrefix("word  "))
+        assertFalse(dsp.isEligiblePrefix("word, "))
+        assertFalse(dsp.isEligiblePrefix("word. "))
+        assertFalse(dsp.isEligiblePrefix("word! "))
+        assertFalse(dsp.isEligiblePrefix("word? "))
+        assertTrue(dsp.isEligiblePrefix("word "))
+        assertTrue(dsp.isEligiblePrefix("(done) "))
+        assertTrue(dsp.isEligiblePrefix("42 "))
+
+        // 5. Disabled outside sentence mode (NONE = URL/password/filter, WORDS, CHARACTERS)
+        dsp.reset()
+        for (mode in listOf(
+            AutoCapitalizationPolicy.CapMode.NONE,
+            AutoCapitalizationPolicy.CapMode.WORDS,
+            AutoCapitalizationPolicy.CapMode.CHARACTERS
+        )) {
+            assertFalse(dsp.onSpacePressed(3000L, mode, "hello"))
+            assertFalse(dsp.onSpacePressed(3100L, mode, "hello "))
+        }
+
+        // 6. Reset clears pending first-space timestamp on cursor jump or other keys
+        assertFalse(dsp.onSpacePressed(4000L, AutoCapitalizationPolicy.CapMode.SENTENCES, "hello"))
+        dsp.reset()
+        assertFalse(dsp.onSpacePressed(4100L, AutoCapitalizationPolicy.CapMode.SENTENCES, "hello "))
+    }
 }
