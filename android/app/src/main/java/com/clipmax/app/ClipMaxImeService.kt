@@ -227,6 +227,7 @@ class ClipMaxImeService : InputMethodService() {
 
     private val parenChunkRegex = Regex("^(.*?)\\s*\\((Chunk\\s+(\\d+)/(\\d+))\\)$", RegexOption.IGNORE_CASE)
     private val dotChunkTimeRegex = Regex("^(.*?)\\s*[·•]\\s*(Chunk\\s+(\\d+)/(\\d+))(?:\\s*[·•]\\s*\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*[AP]M)?)?$", RegexOption.IGNORE_CASE)
+    private val dotTimeRegex = Regex("^(.*?)\\s*[·•]\\s*\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*[AP]M)?$", RegexOption.IGNORE_CASE)
 
     private fun parseTitleAndChunk(rawTitle: String): Pair<String, String?> {
         val trimmed = rawTitle.trim()
@@ -243,6 +244,10 @@ class ClipMaxImeService : InputMethodService() {
             val total = match.groupValues[4].toIntOrNull() ?: 1
             val badge = if (total > 1) "Chunk $idx/$total" else null
             return base to badge
+        }
+        dotTimeRegex.find(trimmed)?.let { match ->
+            val base = match.groupValues[1].trim()
+            return base to null
         }
         return trimmed to null
     }
@@ -3503,14 +3508,11 @@ class ClipMaxImeService : InputMethodService() {
 
     private fun displayTitleForCard(baseTitle: String, snippet: String): String {
         val cleaned = baseTitle.trim()
-        val isGeneric = cleaned.isEmpty() ||
-            cleaned.equals("Copy", ignoreCase = true) ||
-            cleaned.equals("Select", ignoreCase = true) ||
-            cleaned.equals("Selection", ignoreCase = true)
-        if (!isGeneric) return cleaned
-        if (snippet.isNotEmpty()) {
+        val isGeneric = ClipPreviewFormatter.isGenericTitle(cleaned)
+        if (snippet.isNotEmpty() && (isGeneric || cleaned.isEmpty())) {
             return if (snippet.length > 32) "${snippet.take(32).trimEnd()}…" else snippet
         }
+        if (!isGeneric && cleaned.isNotEmpty()) return cleaned
         return AppUiStrings.genericSavedClipTitle(keyboardLanguage)
     }
 

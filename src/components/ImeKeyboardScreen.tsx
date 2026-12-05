@@ -228,7 +228,7 @@ export function ImeKeyboardScreen({ items, onUpdateItems }: ImeKeyboardScreenPro
                   title={`Insert "${clip.title}"`}
                 >
                   {clip.pinned && <Pin className="h-2.5 w-2.5 text-[#2DD4BF]" />}
-                  <span className="truncate max-w-[120px]">{clip.title}</span>
+                  <span className="truncate max-w-[120px]">{clip.content.replace(/\s+/g, " ").trim() || clip.title || "(empty clip)"}</span>
                   <span className="font-mono text-[9px] text-[#8A9E96]">
                     {formatBytes(clip.sizeBytes)}
                   </span>

@@ -19,7 +19,11 @@ internal object ClipPreviewFormatter {
     fun isGenericTitle(title: String?): Boolean {
         val cleaned = title?.trim().orEmpty()
         if (cleaned.isEmpty()) return true
-        return GENERIC_TITLES.contains(cleaned.lowercase())
+        val lower = cleaned.lowercase()
+        if (GENERIC_TITLES.contains(lower)) return true
+        val prefix = lower.substringBefore("·").substringBefore("•").substringBefore("(").trim()
+        if (GENERIC_TITLES.contains(prefix)) return true
+        return false
     }
 
     /**
@@ -55,7 +59,7 @@ internal object ClipPreviewFormatter {
 
     /**
      * Resolves the pill preview text for a saved [ClipItem].
-     * Prefers actual clipboard content over generic auto-capture labels ("Copy", "Select", etc.).
+     * Prefers actual clipboard content over generic auto-capture labels ("Copy", "Select", timestamps, etc.).
      */
     fun resolveChipPreview(
         baseTitle: String,
@@ -67,15 +71,14 @@ internal object ClipPreviewFormatter {
     ): String {
         if (isPasswordTarget) return ""
         val normalizedContent = normalizePreviewText(rawSnippet, maxChars)
-        if (normalizedContent.isNotEmpty() && isGenericTitle(baseTitle)) {
+        if (normalizedContent.isNotEmpty()) {
             return normalizedContent
         }
         val normalizedTitle = normalizePreviewText(baseTitle, maxChars)
-        if (!isGenericTitle(baseTitle) && normalizedTitle.isNotEmpty()) {
+        if (normalizedTitle.isNotEmpty() && !isGenericTitle(baseTitle)) {
             return normalizedTitle
         }
         return when {
-            normalizedContent.isNotEmpty() -> normalizedContent
             rawSnippet.isNotEmpty() -> blankSpacesLabel
             else -> emptyClipLabel
         }

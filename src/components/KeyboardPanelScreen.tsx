@@ -459,24 +459,22 @@ export function KeyboardPanelScreen({
             visible.map((clip) => {
               const preview = clip.content.replace(/\s+/g, " ").trim();
               const { baseTitle, chunk } = parseTitleAndChunk(clip.title);
+              const chipLabel = preview || baseTitle || "(empty clip)";
               return (
                 <button
                   key={clip.id}
                   type="button"
                   onClick={() => handleInsertClip(clip)}
                   className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[5px] border border-[#D1D9D4] dark:border-[#2C3D35] bg-white dark:bg-[#1E2C26] px-2 text-[10px] font-medium text-foreground shadow-2xs hover:border-mint hover:bg-mint-soft dark:hover:bg-[#263A31] active:scale-[0.97] transition-all cursor-pointer"
-                  title={`Insert "${clip.title}": ${preview.slice(0, 80)}...`}
+                  title={`Insert: ${chipLabel.slice(0, 80)}`}
                 >
                   {clip.pinned && <Pin className="h-2 w-2 text-[#0D9488] dark:text-mint" />}
-                  <span className="truncate max-w-[100px] font-semibold">{baseTitle}</span>
+                  <span className="truncate max-w-[140px] font-semibold">{chipLabel}</span>
                   {chunk && (
                     <span className="text-[8px] font-bold text-[#0D9488] dark:text-mint bg-mint/15 dark:bg-mint/20 px-1 py-0.2 rounded shrink-0">
                       {chunk}
                     </span>
                   )}
-                  <span className="text-muted-foreground truncate max-w-[80px] font-mono text-[9px] hidden xs:inline">
-                    · {preview || "Empty"}
-                  </span>
                   <span className="font-mono text-[8px] text-muted-foreground bg-muted/40 dark:bg-[#16211C] px-1 py-0.2 rounded shrink-0">
                     {formatBytes(clip.sizeBytes)}
                   </span>
