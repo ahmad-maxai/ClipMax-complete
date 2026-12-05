@@ -20,6 +20,56 @@ android {
         testInstrumentationRunner = "android.test.InstrumentationTestRunner"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storeType = "PKCS12"
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+            enableV1Signing = true
+            enableV2Signing = true
+        }
+        val relStorePath = System.getenv("CLIPMAX_RELEASE_STORE_FILE")
+            ?: (project.findProperty("CLIPMAX_RELEASE_STORE_FILE") as? String)
+        val relStorePass = System.getenv("CLIPMAX_RELEASE_STORE_PASSWORD")
+            ?: (project.findProperty("CLIPMAX_RELEASE_STORE_PASSWORD") as? String)
+        val relKeyAlias = System.getenv("CLIPMAX_RELEASE_KEY_ALIAS")
+            ?: (project.findProperty("CLIPMAX_RELEASE_KEY_ALIAS") as? String)
+        val relKeyPass = System.getenv("CLIPMAX_RELEASE_KEY_PASSWORD")
+            ?: (project.findProperty("CLIPMAX_RELEASE_KEY_PASSWORD") as? String)
+        if (!relStorePath.isNullOrBlank() &&
+            !relStorePass.isNullOrBlank() &&
+            !relKeyAlias.isNullOrBlank() &&
+            !relKeyPass.isNullOrBlank()
+        ) {
+            create("release") {
+                storeFile = file(relStorePath)
+                storePassword = relStorePass
+                keyAlias = relKeyAlias
+                keyPassword = relKeyPass
+                enableV1Signing = true
+                enableV2Signing = true
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("debug")
+        }
+        getByName("release") {
+            signingConfigs.findByName("release")?.let {
+                signingConfig = it
+            }
+        }
+    }
+
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
     buildFeatures {
         buildConfig = true
     }
@@ -132,12 +182,29 @@ val verifyOfflineWebAssets = tasks.register("verifyOfflineWebAssets") {
 
 val verifyDebugApkAssets = tasks.register("verifyDebugApkAssets") {
     group = "verification"
-    description = "Inspects the built debug APK archive to confirm no development evidence was packaged."
+    description = "Inspects the built debug APK archive to confirm clean assets, v1+v2 signing, and launcher icons."
     doLast {
-        verifyApkArchive(
-            layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile,
-            "Debug"
-        )
+        val apkFile = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile
+        verifyApkArchive(apkFile, "Debug")
+        var hasV1Sf = false
+        var hasV1Cert = false
+        var hasAdaptiveRound = false
+        ZipFile(apkFile).use { zip ->
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val n = entries.nextElement().name.replace('\\', '/')
+                if (n.startsWith("META-INF/") && n.endsWith(".SF", ignoreCase = true)) hasV1Sf = true
+                if (n.startsWith("META-INF/") && (n.endsWith(".RSA", ignoreCase = true) || n.endsWith(".DSA", ignoreCase = true) || n.endsWith(".EC", ignoreCase = true))) hasV1Cert = true
+                if (n == "res/mipmap-anydpi-v26/ic_launcher_round.xml") hasAdaptiveRound = true
+            }
+        }
+        if (!hasV1Sf || !hasV1Cert) {
+            throw GradleException("Debug APK missing v1 JAR signature entries in META-INF (hasV1Sf=$hasV1Sf, hasV1Cert=$hasV1Cert)")
+        }
+        if (!hasAdaptiveRound) {
+            throw GradleException("Debug APK missing res/mipmap-anydpi-v26/ic_launcher_round.xml")
+        }
+        println("[✓] Debug APK verified v1 JAR signing + adaptive round launcher icon.")
     }
 }
 
