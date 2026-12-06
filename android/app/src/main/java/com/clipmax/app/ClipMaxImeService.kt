@@ -9746,6 +9746,32 @@ class ClipMaxImeService : InputMethodService() {
         return null
     }
 
+    @TargetApi(Build.VERSION_CODES.S)
+    private object Api31ImeInputCompat {
+        fun hasSelectionFromSurrounding(ic: InputConnection): Boolean? {
+            val surrounding = runCatching { ic.getSurroundingText(0, 0, 0) }.getOrNull() ?: return null
+            return if (surrounding.selectionStart >= 0 && surrounding.selectionEnd >= 0) {
+                surrounding.selectionStart != surrounding.selectionEnd
+            } else {
+                null
+            }
+        }
+
+        fun readTextBeforeFromSurrounding(ic: InputConnection, fetchLen: Int): String? {
+            val surrounding = runCatching { ic.getSurroundingText(fetchLen, 0, 0) }.getOrNull() ?: return null
+            if (surrounding.selectionStart < 0 || surrounding.selectionEnd < 0) return null
+            val selStart = surrounding.selectionStart.coerceIn(0, surrounding.text.length)
+            return surrounding.text.subSequence(0, selStart).toString()
+        }
+
+        fun readTextAfterFromSurrounding(ic: InputConnection, fetchLen: Int): String? {
+            val surrounding = runCatching { ic.getSurroundingText(0, fetchLen, 0) }.getOrNull() ?: return null
+            if (surrounding.selectionStart < 0 || surrounding.selectionEnd < 0) return null
+            val selEnd = surrounding.selectionEnd.coerceIn(0, surrounding.text.length)
+            return surrounding.text.subSequence(selEnd, surrounding.text.length).toString()
+        }
+    }
+
     // Must ONLY be invoked from icQueryExecutor — NEVER on MainLooper.
     private fun buildSnapshotGatewayOffMainThread(
         ic: InputConnection,
@@ -11346,31 +11372,5 @@ class ClipMaxImeService : InputMethodService() {
 
         fun getInitialSelectedText(attribute: EditorInfo): String? =
             runCatching { attribute.getInitialSelectedText(0)?.toString() }.getOrNull()
-    }
-
-    @TargetApi(Build.VERSION_CODES.S)
-    private object Api31ImeInputCompat {
-        fun hasSelectionFromSurrounding(ic: InputConnection): Boolean? {
-            val surrounding = runCatching { ic.getSurroundingText(0, 0, 0) }.getOrNull() ?: return null
-            return if (surrounding.selectionStart >= 0 && surrounding.selectionEnd >= 0) {
-                surrounding.selectionStart != surrounding.selectionEnd
-            } else {
-                null
-            }
-        }
-
-        fun readTextBeforeFromSurrounding(ic: InputConnection, fetchLen: Int): String? {
-            val surrounding = runCatching { ic.getSurroundingText(fetchLen, 0, 0) }.getOrNull() ?: return null
-            if (surrounding.selectionStart < 0 || surrounding.selectionEnd < 0) return null
-            val selStart = surrounding.selectionStart.coerceIn(0, surrounding.text.length)
-            return surrounding.text.subSequence(0, selStart).toString()
-        }
-
-        fun readTextAfterFromSurrounding(ic: InputConnection, fetchLen: Int): String? {
-            val surrounding = runCatching { ic.getSurroundingText(0, fetchLen, 0) }.getOrNull() ?: return null
-            if (surrounding.selectionStart < 0 || surrounding.selectionEnd < 0) return null
-            val selEnd = surrounding.selectionEnd.coerceIn(0, surrounding.text.length)
-            return surrounding.text.subSequence(selEnd, surrounding.text.length).toString()
-        }
     }
 }
