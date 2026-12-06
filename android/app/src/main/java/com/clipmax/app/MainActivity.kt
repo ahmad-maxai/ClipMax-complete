@@ -4,6 +4,7 @@ import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -21,21 +22,29 @@ import android.provider.Settings
 import android.system.ErrnoException
 import android.system.OsConstants
 import android.util.TypedValue
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.Window
+import android.view.WindowInsets
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
+import android.view.inputmethod.InputMethodManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONArray
@@ -59,10 +68,13 @@ class MainActivity : Activity() {
         private const val REQUEST_EXPORT_CLIP_TXT = 2003
         private const val REQUEST_OPEN_RESTORE_ARCHIVE = 2004
         private const val INITIAL_SHINE_DELAY_MS = 1600L
+        private const val STARTUP_APP_URL = "https://appassets.androidplatform.net/assets/web/index.html"
     }
 
     private lateinit var store: ClipStore
-    private lateinit var webView: WebView
+    private var webView: WebView? = null
+    private var webViewFallbackView: View? = null
+    private var webViewRenderRetryCount = 0
     private var rootContainer: FrameLayout? = null
     private var viewportContainer: FrameLayout? = null
     private var translatorButton: FrameLayout? = null
@@ -97,9 +109,7 @@ class MainActivity : Activity() {
     }
     private val storeChangeListener: () -> Unit = {
         mainHandler.post {
-            if (!activityDestroyed && isPageLoaded && ::webView.isInitialized) {
-                webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('clipmax:refresh'))", null)
-            }
+            evaluateWebJs("window.dispatchEvent(new CustomEvent('clipmax:refresh'))")
         }
     }
     private val translatorViewportLayoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -137,86 +147,7 @@ class MainActivity : Activity() {
             )
         }
 
-        webView = WebView(this).apply {
-            setBackgroundColor(if (resolveCompanionIsDark()) 0xFF1E1D1B.toInt() else 0xFFF5F3EF.toInt())
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                databaseEnabled = true
-                allowFileAccess = true
-                allowContentAccess = true
-                useWideViewPort = true
-                loadWithOverviewMode = true
-                @Suppress("DEPRECATION")
-                allowFileAccessFromFileURLs = true
-                @Suppress("DEPRECATION")
-                allowUniversalAccessFromFileURLs = true
-                cacheMode = WebSettings.LOAD_DEFAULT
-            }
-        }
-
-        // Handle HTML <input type="file"> via Android Storage Access Framework
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onShowFileChooser(
-                view: WebView?,
-                filePathCallback: ValueCallback<Array<Uri>>?,
-                fileChooserParams: FileChooserParams?
-            ): Boolean {
-                this@MainActivity.filePathCallback?.onReceiveValue(null)
-                this@MainActivity.filePathCallback = filePathCallback
-
-                val intent = try {
-                    fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                        type = "*/*"
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                    }
-                } catch (e: Throwable) {
-                    Intent(Intent.ACTION_GET_CONTENT).apply {
-                        type = "*/*"
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                    }
-                }
-
-                return try {
-                    startActivityForResult(intent, REQUEST_SELECT_FILE)
-                    true
-                } catch (e: Throwable) {
-                    this@MainActivity.filePathCallback?.onReceiveValue(null)
-                    this@MainActivity.filePathCallback = null
-                    false
-                }
-            }
-        }
-
-        val bridge = AndroidBridge(this, store)
-        webView.addJavascriptInterface(bridge, "ClipMaxNative")
-
-        val assetLoader = WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
-            .build()
-
-        webView.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(
-                view: WebView,
-                request: WebResourceRequest
-            ): WebResourceResponse? {
-                return assetLoader.shouldInterceptRequest(request.url)
-            }
-
-            override fun onPageFinished(view: WebView?, url: String?) {
-                super.onPageFinished(view, url)
-                isPageLoaded = true
-                pendingNavId?.let { id ->
-                    dispatchNavEvent(id)
-                    pendingNavId = null
-                }
-                webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('clipmax:refresh'))", null)
-                dispatchImeOnboardingState()
-                updateTranslatorButtonVisibility()
-            }
-        }
-
-        // Wrap WebView + in-app draggable translator button in a safe-inset viewport FrameLayout.
+        // Wrap WebView (or native fallback) + in-app draggable translator button in a safe-inset viewport FrameLayout.
         // This physically offsets content below the Android status bar / display cutout and above
         // the navigation bar, keeping both the WebView and translator button strictly inside the app viewport.
         val container = FrameLayout(this).apply {
@@ -234,13 +165,7 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         )
-        viewport.addView(
-            webView,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
+
         val floatingBtn = createTranslatorButton().apply {
             // Avoid a transient (0,0) top-left flash before first viewport measure completes.
             alpha = 0f
@@ -256,53 +181,357 @@ class MainActivity : Activity() {
         )
         viewport.addOnLayoutChangeListener(translatorViewportLayoutListener)
         container.addView(viewport, viewportParams)
+        setContentView(container)
         applySystemBarTheme()
         refreshTranslatorButtonUi()
-        setContentView(container)
 
         container.setOnApplyWindowInsetsListener { _, insets ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val sysBars = insets.getInsets(
-                    android.view.WindowInsets.Type.systemBars() or
-                        android.view.WindowInsets.Type.displayCutout()
-                )
-                viewportParams.setMargins(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom)
+            val margins = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Api30SystemWindowHelper.extractSafeInsets(insets)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                Api28InsetsHelper.extractSafeInsets(insets)
             } else {
                 @Suppress("DEPRECATION")
-                val topCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    insets.displayCutout?.safeInsetTop ?: 0
-                } else 0
-                @Suppress("DEPRECATION")
-                val bottomCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    insets.displayCutout?.safeInsetBottom ?: 0
-                } else 0
-                @Suppress("DEPRECATION")
-                val leftCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    insets.displayCutout?.safeInsetLeft ?: 0
-                } else 0
-                @Suppress("DEPRECATION")
-                val rightCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    insets.displayCutout?.safeInsetRight ?: 0
-                } else 0
-                @Suppress("DEPRECATION")
-                viewportParams.setMargins(
-                    maxOf(insets.systemWindowInsetLeft, leftCutout),
-                    maxOf(insets.systemWindowInsetTop, topCutout),
-                    maxOf(insets.systemWindowInsetRight, rightCutout),
-                    maxOf(insets.systemWindowInsetBottom, bottomCutout)
+                intArrayOf(
+                    insets.systemWindowInsetLeft,
+                    insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight,
+                    insets.systemWindowInsetBottom
                 )
             }
-            viewport.layoutParams = viewportParams
-            viewport.requestLayout()
+            if (viewportParams.leftMargin != margins[0] ||
+                viewportParams.topMargin != margins[1] ||
+                viewportParams.rightMargin != margins[2] ||
+                viewportParams.bottomMargin != margins[3]
+            ) {
+                viewportParams.setMargins(margins[0], margins[1], margins[2], margins[3])
+                viewport.layoutParams = viewportParams
+                viewport.requestLayout()
+            }
             insets
         }
         container.requestApplyInsets()
 
         handleEditIntent(intent)
+        attachWebViewOrFallback(viewport)
         updateTranslatorButtonVisibility()
+    }
 
-        // Load production web assets via secure WebViewAssetLoader domain
-        webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html")
+    private fun evaluateWebJs(script: String) {
+        val currentWebView = webView ?: return
+        if (activityDestroyed || !isPageLoaded) return
+        runCatching { currentWebView.evaluateJavascript(script, null) }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createConfiguredWebView(): WebView {
+        val instance = try {
+            WebView(this)
+        } catch (primaryErr: Throwable) {
+            // Fallback for OEM ROMs where Activity resources/theme attributes crash WebView inflation.
+            val fallbackContext = ContextThemeWrapper(
+                applicationContext,
+                android.R.style.Theme_Material_Light_NoActionBar
+            )
+            WebView(fallbackContext)
+        }
+        return instance.apply {
+            setBackgroundColor(if (resolveCompanionIsDark()) 0xFF1E1D1B.toInt() else 0xFFF5F3EF.toInt())
+            runCatching {
+                settings.apply {
+                    javaScriptEnabled = true
+                    runCatching { domStorageEnabled = true }
+                    runCatching { databaseEnabled = true }
+                    runCatching { allowFileAccess = true }
+                    runCatching { allowContentAccess = true }
+                    runCatching { useWideViewPort = true }
+                    runCatching { loadWithOverviewMode = true }
+                    @Suppress("DEPRECATION")
+                    runCatching { allowFileAccessFromFileURLs = true }
+                    @Suppress("DEPRECATION")
+                    runCatching { allowUniversalAccessFromFileURLs = true }
+                    runCatching { cacheMode = WebSettings.LOAD_DEFAULT }
+                }
+            }
+        }
+    }
+
+    private fun attachWebViewOrFallback(viewport: FrameLayout) {
+        if (activityDestroyed) return
+        clearWebViewFallback(viewport)
+        tearDownWebView(viewport)
+
+        val created = runCatching {
+            val view = createConfiguredWebView()
+            view.webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    this@MainActivity.filePathCallback?.onReceiveValue(null)
+                    this@MainActivity.filePathCallback = filePathCallback
+
+                    val intent = try {
+                        fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "*/*"
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }
+                    } catch (e: Throwable) {
+                        Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "*/*"
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }
+                    }
+
+                    return try {
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, REQUEST_SELECT_FILE)
+                        true
+                    } catch (e: Throwable) {
+                        this@MainActivity.filePathCallback?.onReceiveValue(null)
+                        this@MainActivity.filePathCallback = null
+                        false
+                    }
+                }
+            }
+
+            val bridge = AndroidBridge(this, store)
+            view.addJavascriptInterface(bridge, "ClipMaxNative")
+
+            val assetLoader = WebViewAssetLoader.Builder()
+                .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+                .build()
+
+            view.webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView,
+                    request: WebResourceRequest
+                ): WebResourceResponse? {
+                    return runCatching { assetLoader.shouldInterceptRequest(request.url) }.getOrNull()
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    if (activityDestroyed || view !== this@MainActivity.webView) return
+                    isPageLoaded = true
+                    webViewRenderRetryCount = 0
+                    pendingNavId?.let { id ->
+                        dispatchNavEvent(id)
+                        pendingNavId = null
+                    }
+                    evaluateWebJs("window.dispatchEvent(new CustomEvent('clipmax:refresh'))")
+                    dispatchImeOnboardingState()
+                    updateTranslatorButtonVisibility()
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (activityDestroyed || view !== this@MainActivity.webView) return
+                    if (request?.isForMainFrame == true) {
+                        isPageLoaded = false
+                        showNativeWebViewFallback(viewport, "Unable to render the companion view on this device.")
+                    }
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?
+                ): Boolean {
+                    if (view !== this@MainActivity.webView) return true
+                    isPageLoaded = false
+                    tearDownWebView(viewport)
+                    if (!activityDestroyed && webViewRenderRetryCount < 1) {
+                        webViewRenderRetryCount++
+                        mainHandler.post {
+                            if (!activityDestroyed && viewportContainer === viewport) {
+                                attachWebViewOrFallback(viewport)
+                            }
+                        }
+                    } else if (!activityDestroyed) {
+                        showNativeWebViewFallback(viewport, "System WebView stopped unexpectedly.")
+                    }
+                    return true
+                }
+            }
+            view
+        }.getOrNull()
+
+        if (created == null) {
+            showNativeWebViewFallback(
+                viewport,
+                "Android System WebView is unavailable or updating on this device."
+            )
+            return
+        }
+
+        webView = created
+        isPageLoaded = false
+        viewport.addView(
+            created,
+            0,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        runCatching {
+            created.loadUrl(STARTUP_APP_URL)
+        }.onFailure {
+            showNativeWebViewFallback(
+                viewport,
+                "Android System WebView could not open the local workspace."
+            )
+        }
+        translatorButton?.bringToFront()
+    }
+
+    private fun tearDownWebView(viewport: FrameLayout? = viewportContainer) {
+        val current = webView ?: return
+        webView = null
+        isPageLoaded = false
+        runCatching {
+            viewport?.removeView(current)
+            current.stopLoading()
+            current.destroy()
+        }
+    }
+
+    private fun clearWebViewFallback(viewport: FrameLayout) {
+        webViewFallbackView?.let { old ->
+            runCatching { viewport.removeView(old) }
+        }
+        webViewFallbackView = null
+    }
+
+    private fun showNativeWebViewFallback(viewport: FrameLayout, reason: String) {
+        tearDownWebView(viewport)
+        clearWebViewFallback(viewport)
+
+        val isDark = resolveCompanionIsDark()
+        val bgColor = if (isDark) 0xFF1E1D1B.toInt() else 0xFFF5F3EF.toInt()
+        val cardColor = if (isDark) 0xFF2B2A27.toInt() else 0xFFFFFFFF.toInt()
+        val textPrimary = if (isDark) 0xFFEDEBE7.toInt() else 0xFF211F1C.toInt()
+        val textSecondary = if (isDark) 0xFFA19D96.toInt() else 0xFF66625B.toInt()
+        val borderColor = if (isDark) 0x1FFFFFFF else 0x1F000000
+        val accentBg = 0xFF315C52.toInt()
+
+        val clipCount = runCatching { store.listItems().size }.getOrDefault(0)
+        val locale = currentAppUiLocale()
+        val isAr = AppUiStrings.isArabic(locale)
+
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(bgColor)
+            val pad = dpInt(24f)
+            setPadding(pad, pad, pad, pad)
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(cardColor)
+                cornerRadius = dp(16f)
+                setStroke(dpInt(1f), borderColor)
+            }
+            val cPad = dpInt(20f)
+            setPadding(cPad, cPad, cPad, cPad)
+        }
+
+        val titleTv = TextView(this).apply {
+            text = "ClipMax"
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textPrimary)
+        }
+        val subtitleTv = TextView(this).apply {
+            text = if (isAr) {
+                "متصفح النظام (WebView) غير متاح أو قيد التحديث حالياً على هذا الجهاز.\nالمقاطع المحفوظة بأمان: $clipCount"
+            } else {
+                "$reason\nClipMax keyboard and storage ($clipCount saved clips) remain active."
+            }
+            textSize = 14f
+            setTextColor(textSecondary)
+            setPadding(0, dpInt(8f), 0, dpInt(16f))
+        }
+
+        fun makeActionButton(label: String, primary: Boolean, onClick: () -> Unit): Button {
+            return Button(this).apply {
+                text = label
+                isAllCaps = false
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(if (primary) Color.WHITE else textPrimary)
+                background = GradientDrawable().apply {
+                    setColor(if (primary) accentBg else Color.TRANSPARENT)
+                    cornerRadius = dp(12f)
+                    if (!primary) setStroke(dpInt(1f), borderColor)
+                }
+                setOnClickListener { onClick() }
+            }
+        }
+
+        val enableBtn = makeActionButton(
+            if (isAr) "تفعيل لوحة مفاتيح ClipMax" else "Open Keyboard Settings",
+            primary = true
+        ) {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+            }
+        }
+        val selectBtn = makeActionButton(
+            if (isAr) "اختيار لوحة المفاتيح" else "Select Input Method",
+            primary = false
+        ) {
+            runCatching {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showInputMethodPicker()
+            }
+        }
+        val retryBtn = makeActionButton(
+            if (isAr) "إعادة المحاولة" else "Retry Companion UI",
+            primary = false
+        ) {
+            webViewRenderRetryCount = 0
+            attachWebViewOrFallback(viewport)
+        }
+
+        card.addView(titleTv)
+        card.addView(subtitleTv)
+        val btnParams = { topDp: Float ->
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dpInt(topDp)
+            }
+        }
+        card.addView(enableBtn, btnParams(0f))
+        card.addView(selectBtn, btnParams(10f))
+        card.addView(retryBtn, btnParams(10f))
+        panel.addView(
+            card,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        webViewFallbackView = panel
+        viewport.addView(
+            panel,
+            0,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        translatorButton?.bringToFront()
     }
 
     private fun updateTranslatorButtonVisibility() {
@@ -345,12 +574,9 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences(SettingsPanelSpec.PREF_FILE, Context.MODE_PRIVATE)
         prefs.edit().putString(SettingsPanelSpec.PREF_APP_UI_LOCALE, next).apply()
         refreshTranslatorButtonUi()
-        if (!activityDestroyed && isPageLoaded && ::webView.isInitialized) {
-            webView.evaluateJavascript(
-                "window.dispatchEvent(new CustomEvent('clipmax:uiLocaleChanged', { detail: { locale: '$next' } }))",
-                null
-            )
-        }
+        evaluateWebJs(
+            "window.dispatchEvent(new CustomEvent('clipmax:uiLocaleChanged', { detail: { locale: '$next' } }))"
+        )
     }
 
     private fun translatorEdgeMarginPx(): Float = dp(FloatingButtonSpec.EDGE_MARGIN_DP - 4f).coerceAtLeast(2f)
@@ -873,10 +1099,8 @@ class MainActivity : Activity() {
 
     private fun dispatchSafResultJson(payload: JSONObject) {
         mainHandler.post {
-            if (activityDestroyed || !isPageLoaded || !::webView.isInitialized) return@post
-            webView.evaluateJavascript(
-                "window.dispatchEvent(new CustomEvent('clipmax:safResult', { detail: ${payload} }))",
-                null
+            evaluateWebJs(
+                "window.dispatchEvent(new CustomEvent('clipmax:safResult', { detail: ${payload} }))"
             )
         }
     }
@@ -1043,9 +1267,7 @@ class MainActivity : Activity() {
                 }
 
                 mainHandler.post {
-                    if (!activityDestroyed && isPageLoaded && ::webView.isInitialized) {
-                        webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('clipmax:refresh'))", null)
-                    }
+                    evaluateWebJs("window.dispatchEvent(new CustomEvent('clipmax:refresh'))")
                 }
                 dispatchSafResultJson(
                     JSONObject().apply {
@@ -1128,32 +1350,29 @@ class MainActivity : Activity() {
     fun applySystemBarTheme() {
         val isDark = resolveCompanionIsDark()
         val barColor = if (isDark) 0xFF1E1D1B.toInt() else 0xFFF5F3EF.toInt()
-        window.statusBarColor = barColor
-        window.navigationBarColor = barColor
-        rootContainer?.setBackgroundColor(barColor)
-        if (::webView.isInitialized) {
-            webView.setBackgroundColor(barColor)
+        runCatching {
+            window.statusBarColor = barColor
+            window.navigationBarColor = barColor
         }
+        rootContainer?.setBackgroundColor(barColor)
+        webView?.setBackgroundColor(barColor)
         refreshTranslatorButtonUi()
         val lightBars = !isDark
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            window.insetsController?.setSystemBarsAppearance(
-                if (lightBars) mask else 0,
-                mask
-            )
+            Api30SystemWindowHelper.applySystemBarAppearance(window, lightBars)
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            @Suppress("DEPRECATION")
-            var vis = window.decorView.systemUiVisibility
-            @Suppress("DEPRECATION")
-            vis = if (lightBars) {
-                vis or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-            } else {
-                vis and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv() and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+            runCatching {
+                @Suppress("DEPRECATION")
+                var vis = window.decorView.systemUiVisibility
+                @Suppress("DEPRECATION")
+                vis = if (lightBars) {
+                    vis or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                } else {
+                    vis and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv() and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+                }
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = vis
             }
-            @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = vis
         }
     }
 
@@ -1164,12 +1383,9 @@ class MainActivity : Activity() {
         updateTranslatorButtonVisibility()
         val systemDark = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-        if (!activityDestroyed && isPageLoaded && ::webView.isInitialized) {
-            webView.evaluateJavascript(
-                "window.dispatchEvent(new CustomEvent('clipmax:systemThemeChanged', { detail: { systemDark: $systemDark } }))",
-                null
-            )
-        }
+        evaluateWebJs(
+            "window.dispatchEvent(new CustomEvent('clipmax:systemThemeChanged', { detail: { systemDark: $systemDark } }))"
+        )
     }
 
     override fun onResume() {
@@ -1181,7 +1397,7 @@ class MainActivity : Activity() {
         startTranslatorShineSchedule()
         if (isPageLoaded) {
             // Inform the React UI that native state may have been updated (e.g. by IME service)
-            webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('clipmax:refresh'))", null)
+            evaluateWebJs("window.dispatchEvent(new CustomEvent('clipmax:refresh'))")
             dispatchImeOnboardingState()
             scheduleOnboardingRecheckIfNeeded()
         }
@@ -1203,8 +1419,8 @@ class MainActivity : Activity() {
                 context = this,
                 source = CaptureSource.CLIPBOARD_POLL
             ) { outcome ->
-                if (!activityDestroyed && outcome != null && outcome.savedCount > 0 && isPageLoaded && ::webView.isInitialized) {
-                    webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('clipmax:refresh'))", null)
+                if (!activityDestroyed && outcome != null && outcome.savedCount > 0) {
+                    evaluateWebJs("window.dispatchEvent(new CustomEvent('clipmax:refresh'))")
                 }
             }
         }
@@ -1219,15 +1435,12 @@ class MainActivity : Activity() {
     }
 
     private fun dispatchImeOnboardingState() {
-        if (activityDestroyed || !isPageLoaded || !::webView.isInitialized) return
+        if (activityDestroyed || !isPageLoaded || webView == null) return
         updateTranslatorButtonVisibility()
         val json = runCatching {
             OnboardingStore.toJson(OnboardingStore.getReconciledState(this))
         }.getOrNull() ?: return
-        webView.evaluateJavascript(
-            "window.dispatchEvent(new CustomEvent('clipmax:imeStatusChanged', { detail: $json }))",
-            null
-        )
+        evaluateWebJs("window.dispatchEvent(new CustomEvent('clipmax:imeStatusChanged', { detail: $json }))")
     }
 
     private fun handleEditIntent(intent: Intent?) {
@@ -1246,13 +1459,14 @@ class MainActivity : Activity() {
                 detail: { screen: 'editor', id: '$safeId' }
             }));
         """.trimIndent()
-        webView.evaluateJavascript(js, null)
+        evaluateWebJs(js)
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (::webView.isInitialized && webView.canGoBack()) {
-            webView.goBack()
+        val currentWebView = webView
+        if (currentWebView != null && runCatching { currentWebView.canGoBack() }.getOrDefault(false)) {
+            currentWebView.goBack()
         } else {
             @Suppress("DEPRECATION")
             super.onBackPressed()
@@ -1270,9 +1484,42 @@ class MainActivity : Activity() {
         ClipStore.removeChangeListener(storeChangeListener)
         runCatching { contentResolver.unregisterContentObserver(imeSettingsObserver) }
         storageExecutor.shutdown()
-        if (::webView.isInitialized) {
-            webView.destroy()
-        }
+        tearDownWebView()
         super.onDestroy()
+    }
+
+    @TargetApi(Build.VERSION_CODES.P)
+    private object Api28InsetsHelper {
+        @Suppress("DEPRECATION")
+        fun extractSafeInsets(insets: WindowInsets): IntArray {
+            val cutout = runCatching { insets.displayCutout }.getOrNull()
+            return intArrayOf(
+                maxOf(insets.systemWindowInsetLeft, cutout?.safeInsetLeft ?: 0),
+                maxOf(insets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0),
+                maxOf(insets.systemWindowInsetRight, cutout?.safeInsetRight ?: 0),
+                maxOf(insets.systemWindowInsetBottom, cutout?.safeInsetBottom ?: 0)
+            )
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.R)
+    private object Api30SystemWindowHelper {
+        fun extractSafeInsets(insets: WindowInsets): IntArray {
+            val sysBars = insets.getInsets(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+            )
+            return intArrayOf(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom)
+        }
+
+        fun applySystemBarAppearance(window: Window, lightBars: Boolean) {
+            runCatching {
+                val mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                window.insetsController?.setSystemBarsAppearance(
+                    if (lightBars) mask else 0,
+                    mask
+                )
+            }
+        }
     }
 }

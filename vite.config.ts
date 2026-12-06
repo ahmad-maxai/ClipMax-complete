@@ -61,6 +61,10 @@ function verifyCleanProductionAssets(): Plugin {
 export default defineConfig(() => {
   return {
     base: './',
+    build: {
+      target: 'chrome66',
+      cssTarget: 'chrome66',
+    },
     plugins: [react(), tailwindcss(), verifyCleanProductionAssets()],
     resolve: {
       alias: {

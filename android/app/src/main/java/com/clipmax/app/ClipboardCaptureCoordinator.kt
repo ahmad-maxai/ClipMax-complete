@@ -108,20 +108,34 @@ internal object ClipboardCaptureCoordinator {
             return
         }
 
-        val manager = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        val clip = runCatching { manager.primaryClip }.getOrNull() ?: return
-        val description = clip.description
-        val clipTimestamp = description?.timestamp ?: -1L
-        val label = description?.label?.toString()
-        val clipSensitive = description?.extras?.getBoolean(EXTRA_IS_SENSITIVE, false) == true
+        val manager = runCatching {
+            appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        }.getOrNull()
+        if (manager == null) {
+            onComplete?.let { mainHandler.post { it(null) } }
+            return
+        }
+        val clip = runCatching { manager.primaryClip }.getOrNull()
+        if (clip == null) {
+            onComplete?.let { mainHandler.post { it(null) } }
+            return
+        }
+        val description = runCatching { clip.description }.getOrNull()
+        val clipTimestamp = runCatching { description?.timestamp }.getOrNull() ?: -1L
+        val label = runCatching { description?.label?.toString() }.getOrNull()
+        val clipSensitive = runCatching {
+            description?.extras?.getBoolean(EXTRA_IS_SENSITIVE, false) == true
+        }.getOrDefault(false)
         if (clipSensitive) {
             onComplete?.let { mainHandler.post { it(null) } }
             return
         }
 
-        val extractedItems = ArrayList<CharSequence>(clip.itemCount)
-        for (i in 0 until clip.itemCount) {
-            val text = extractItemText(appContext, description, clip.getItemAt(i))
+        val itemCount = runCatching { clip.itemCount }.getOrDefault(0).coerceAtLeast(0)
+        val extractedItems = ArrayList<CharSequence>(itemCount)
+        for (i in 0 until itemCount) {
+            val item = runCatching { clip.getItemAt(i) }.getOrNull() ?: continue
+            val text = runCatching { extractItemText(appContext, description, item) }.getOrNull()
             if (!text.isNullOrEmpty()) {
                 extractedItems.add(text)
             }

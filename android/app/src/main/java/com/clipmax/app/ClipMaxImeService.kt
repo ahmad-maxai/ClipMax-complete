@@ -1,5 +1,6 @@
 package com.clipmax.app
 
+import android.annotation.TargetApi
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -614,7 +615,9 @@ class ClipMaxImeService : InputMethodService() {
             }
         }
 
-        clipboardManager = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        clipboardManager = runCatching {
+            getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+        }.getOrNull()
         clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
             capturePrimaryClip(CaptureSource.CLIPBOARD_LISTENER)
         }
@@ -626,16 +629,13 @@ class ClipMaxImeService : InputMethodService() {
 
     private fun applySystemNavBarTheme(win: android.view.Window) {
         win.navigationBarColor = colorBg
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            win.isNavigationBarContrastEnforced = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Api29ImeWindowCompat.disableNavBarContrastEnforcement(win)
         }
         val lightNav = !isNightMode
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            win.insetsController?.setSystemBarsAppearance(
-                if (lightNav) android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS else 0,
-                android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            )
-        } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Api30ImeWindowCompat.setLightNavigationBar(win, lightNav)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             @Suppress("DEPRECATION")
             val vis = win.decorView.systemUiVisibility
             @Suppress("DEPRECATION")
@@ -685,13 +685,10 @@ class ClipMaxImeService : InputMethodService() {
     }
 
     private fun resolveBottomInsetFromInsets(insets: WindowInsets): Int {
-        val (navBottom, gestureBottom) = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            val nav = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
-            val gesture = insets.getInsets(WindowInsets.Type.systemGestures()).bottom
-            nav to gesture
-        } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            @Suppress("DEPRECATION")
-            insets.systemWindowInsetBottom to insets.systemGestureInsets.bottom
+        val (navBottom, gestureBottom) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Api30ImeWindowCompat.readBottomInsets(insets)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Api29ImeWindowCompat.readBottomInsets(insets)
         } else {
             @Suppress("DEPRECATION")
             insets.systemWindowInsetBottom to 0
@@ -713,11 +710,8 @@ class ClipMaxImeService : InputMethodService() {
         if (attachedInsets != null) {
             return resolveBottomInsetFromInsets(attachedInsets).also { lastKnownBottomInsetPx = it }
         }
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            val metricsInsets = runCatching {
-                getSystemService(WindowManager::class.java)?.currentWindowMetrics?.windowInsets
-                    ?: getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.windowInsets
-            }.getOrNull()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val metricsInsets = Api30ImeWindowCompat.readWindowMetricsInsets(this)
             if (metricsInsets != null) {
                 return resolveBottomInsetFromInsets(metricsInsets).also { lastKnownBottomInsetPx = it }
             }
@@ -3889,9 +3883,8 @@ class ClipMaxImeService : InputMethodService() {
         val density = dm.density.coerceAtLeast(1f)
         val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val displayHeightPx = dm.heightPixels
-        val maxWindowHeightPx = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            runCatching { getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds?.height() ?: 0 }
-                .getOrDefault(0)
+        val maxWindowHeightPx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Api30ImeWindowCompat.readMaximumWindowHeightPx(this)
         } else {
             0
         }
@@ -9054,13 +9047,19 @@ class ClipMaxImeService : InputMethodService() {
         val hardFieldChanged = pkgChanged || fieldChanged || inputClassChanged || isPasswordTarget
 
         val initialBefore = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching { attribute.getInitialTextBeforeCursor(ImeInputPipeline.EditorShadowBuffer.MAX_SHADOW_BEFORE_CHARS, 0)?.toString() }.getOrNull()
+            Api30ImeInputCompat.getInitialTextBeforeCursor(
+                attribute,
+                ImeInputPipeline.EditorShadowBuffer.MAX_SHADOW_BEFORE_CHARS
+            )
         } else null
         val initialAfter = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching { attribute.getInitialTextAfterCursor(ImeInputPipeline.EditorShadowBuffer.MAX_SHADOW_AFTER_CHARS, 0)?.toString() }.getOrNull()
+            Api30ImeInputCompat.getInitialTextAfterCursor(
+                attribute,
+                ImeInputPipeline.EditorShadowBuffer.MAX_SHADOW_AFTER_CHARS
+            )
         } else null
         val initialSelected = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching { attribute.getInitialSelectedText(0)?.toString() }.getOrNull()
+            Api30ImeInputCompat.getInitialSelectedText(attribute)
         } else null
         val initialHasSelection = !initialSelected.isNullOrEmpty() ||
             (attribute.initialSelStart >= 0 && attribute.initialSelEnd >= 0 && attribute.initialSelStart != attribute.initialSelEnd)
@@ -9672,10 +9671,8 @@ class ClipMaxImeService : InputMethodService() {
         val sel = runCatching { ic.getSelectedText(0) }.getOrNull()
         if (!sel.isNullOrEmpty()) return true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val surrounding = runCatching { ic.getSurroundingText(0, 0, 0) }.getOrNull()
-            if (surrounding != null && surrounding.selectionStart >= 0 && surrounding.selectionEnd >= 0) {
-                return surrounding.selectionStart != surrounding.selectionEnd
-            }
+            val hasSelection = Api31ImeInputCompat.hasSelectionFromSurrounding(ic)
+            if (hasSelection != null) return hasSelection
         }
         return false
     }
@@ -9692,14 +9689,9 @@ class ClipMaxImeService : InputMethodService() {
             return direct
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val fetchLen = minOf(maxChars, 2048)
-            val surrounding = runCatching { ic.getSurroundingText(fetchLen, 0, 0) }.getOrNull()
-            if (surrounding != null && surrounding.selectionStart >= 0 && surrounding.selectionEnd >= 0) {
-                val selStart = surrounding.selectionStart.coerceIn(0, surrounding.text.length)
-                val fromSurrounding = surrounding.text.subSequence(0, selStart).toString()
-                if (direct == null || fromSurrounding.length > direct.length) {
-                    return fromSurrounding
-                }
+            val fromSurrounding = Api31ImeInputCompat.readTextBeforeFromSurrounding(ic, minOf(maxChars, 2048))
+            if (fromSurrounding != null && (direct == null || fromSurrounding.length > direct.length)) {
+                return fromSurrounding
             }
         }
         if (direct != null && (direct.isNotEmpty() || maxChars <= 2048)) return direct
@@ -9733,14 +9725,9 @@ class ClipMaxImeService : InputMethodService() {
             return direct
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val fetchLen = minOf(maxChars, 2048)
-            val surrounding = runCatching { ic.getSurroundingText(0, fetchLen, 0) }.getOrNull()
-            if (surrounding != null && surrounding.selectionStart >= 0 && surrounding.selectionEnd >= 0) {
-                val selEnd = surrounding.selectionEnd.coerceIn(0, surrounding.text.length)
-                val fromSurrounding = surrounding.text.subSequence(selEnd, surrounding.text.length).toString()
-                if (direct == null || fromSurrounding.length > direct.length) {
-                    return fromSurrounding
-                }
+            val fromSurrounding = Api31ImeInputCompat.readTextAfterFromSurrounding(ic, minOf(maxChars, 2048))
+            if (fromSurrounding != null && (direct == null || fromSurrounding.length > direct.length)) {
+                return fromSurrounding
             }
         }
         if (direct != null) return direct
@@ -11304,5 +11291,86 @@ class ClipMaxImeService : InputMethodService() {
     private fun createIconView(icon: IconDrawable): ImageView = ImageView(this).apply {
         setImageDrawable(icon)
         layoutParams = ViewGroup.LayoutParams(icon.intrinsicWidth, icon.intrinsicHeight)
+    }
+
+    @TargetApi(Build.VERSION_CODES.Q)
+    private object Api29ImeWindowCompat {
+        fun disableNavBarContrastEnforcement(win: android.view.Window) {
+            runCatching { win.isNavigationBarContrastEnforced = false }
+        }
+
+        @Suppress("DEPRECATION")
+        fun readBottomInsets(insets: WindowInsets): Pair<Int, Int> {
+            return insets.systemWindowInsetBottom to insets.systemGestureInsets.bottom
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.R)
+    private object Api30ImeWindowCompat {
+        fun setLightNavigationBar(win: android.view.Window, lightNav: Boolean) {
+            runCatching {
+                win.insetsController?.setSystemBarsAppearance(
+                    if (lightNav) android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS else 0,
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                )
+            }
+        }
+
+        fun readBottomInsets(insets: WindowInsets): Pair<Int, Int> {
+            val nav = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+            val gesture = insets.getInsets(WindowInsets.Type.systemGestures()).bottom
+            return nav to gesture
+        }
+
+        fun readWindowMetricsInsets(context: Context): WindowInsets? {
+            return runCatching {
+                val wm = context.getSystemService(WindowManager::class.java)
+                wm?.currentWindowMetrics?.windowInsets ?: wm?.maximumWindowMetrics?.windowInsets
+            }.getOrNull()
+        }
+
+        fun readMaximumWindowHeightPx(context: Context): Int {
+            return runCatching {
+                context.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds?.height() ?: 0
+            }.getOrDefault(0)
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.R)
+    private object Api30ImeInputCompat {
+        fun getInitialTextBeforeCursor(attribute: EditorInfo, maxChars: Int): String? =
+            runCatching { attribute.getInitialTextBeforeCursor(maxChars, 0)?.toString() }.getOrNull()
+
+        fun getInitialTextAfterCursor(attribute: EditorInfo, maxChars: Int): String? =
+            runCatching { attribute.getInitialTextAfterCursor(maxChars, 0)?.toString() }.getOrNull()
+
+        fun getInitialSelectedText(attribute: EditorInfo): String? =
+            runCatching { attribute.getInitialSelectedText(0)?.toString() }.getOrNull()
+    }
+
+    @TargetApi(Build.VERSION_CODES.S)
+    private object Api31ImeInputCompat {
+        fun hasSelectionFromSurrounding(ic: InputConnection): Boolean? {
+            val surrounding = runCatching { ic.getSurroundingText(0, 0, 0) }.getOrNull() ?: return null
+            return if (surrounding.selectionStart >= 0 && surrounding.selectionEnd >= 0) {
+                surrounding.selectionStart != surrounding.selectionEnd
+            } else {
+                null
+            }
+        }
+
+        fun readTextBeforeFromSurrounding(ic: InputConnection, fetchLen: Int): String? {
+            val surrounding = runCatching { ic.getSurroundingText(fetchLen, 0, 0) }.getOrNull() ?: return null
+            if (surrounding.selectionStart < 0 || surrounding.selectionEnd < 0) return null
+            val selStart = surrounding.selectionStart.coerceIn(0, surrounding.text.length)
+            return surrounding.text.subSequence(0, selStart).toString()
+        }
+
+        fun readTextAfterFromSurrounding(ic: InputConnection, fetchLen: Int): String? {
+            val surrounding = runCatching { ic.getSurroundingText(0, fetchLen, 0) }.getOrNull() ?: return null
+            if (surrounding.selectionStart < 0 || surrounding.selectionEnd < 0) return null
+            val selEnd = surrounding.selectionEnd.coerceIn(0, surrounding.text.length)
+            return surrounding.text.subSequence(selEnd, surrounding.text.length).toString()
+        }
     }
 }
