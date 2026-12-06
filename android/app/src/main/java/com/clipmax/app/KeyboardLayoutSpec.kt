@@ -771,7 +771,7 @@ internal object KeyboardLayoutSpec {
                 statusBannerHeightDp = STATUS_BANNER_HEIGHT_DP,
                 searchTopPaddingDp = 2f,
                 searchBottomPaddingDp = 2f,
-                searchBarHeightDp = 24f,
+                searchBarHeightDp = 22f,
                 searchResultsTopMarginDp = 2f,
                 searchResultsHeightDp = 32f
             )
@@ -785,7 +785,7 @@ internal object KeyboardLayoutSpec {
                 searchBottomPaddingDp = 2f,
                 searchBarHeightDp = 28f,
                 searchResultsTopMarginDp = 3f,
-                searchResultsHeightDp = 38f
+                searchResultsHeightDp = 40f
             )
         }
     }
@@ -811,10 +811,10 @@ internal object KeyboardLayoutSpec {
     }
 
     /**
-     * Enlarged floating key-preview popups are shown ONLY on the alpha keyboard.
-     * Numeric, symbol, and numpad layouts keep normal key press/ripple feedback without popups.
+     * Enlarged floating key-preview popups are shown on alpha, symbols, and symbols-ext keyboards.
+     * Only numpad layout keeps normal key press/ripple feedback without popups.
      */
-    fun shouldShowKeyPreviewPopup(mode: KeyboardMode): Boolean = mode == KeyboardMode.ALPHA
+    fun shouldShowKeyPreviewPopup(mode: KeyboardMode): Boolean = mode != KeyboardMode.NUMPAD
 
     /**
      * Subtle low-opacity hairline border color for the floating key-preview popup ONLY,

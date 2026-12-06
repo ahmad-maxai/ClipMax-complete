@@ -534,10 +534,10 @@ class KeyboardLayoutSpecTest {
     }
 
     @Test
-    fun testKeyPreviewPopupSuppressedInNumericSymbolAndNumpadModes() {
+    fun testKeyPreviewPopupSuppressedInNumpadModeOnly() {
         assertTrue(KeyboardLayoutSpec.shouldShowKeyPreviewPopup(KeyboardLayoutSpec.KeyboardMode.ALPHA))
-        assertFalse(KeyboardLayoutSpec.shouldShowKeyPreviewPopup(KeyboardLayoutSpec.KeyboardMode.SYMBOLS))
-        assertFalse(KeyboardLayoutSpec.shouldShowKeyPreviewPopup(KeyboardLayoutSpec.KeyboardMode.SYMBOLS_EXT))
+        assertTrue(KeyboardLayoutSpec.shouldShowKeyPreviewPopup(KeyboardLayoutSpec.KeyboardMode.SYMBOLS))
+        assertTrue(KeyboardLayoutSpec.shouldShowKeyPreviewPopup(KeyboardLayoutSpec.KeyboardMode.SYMBOLS_EXT))
         assertFalse(KeyboardLayoutSpec.shouldShowKeyPreviewPopup(KeyboardLayoutSpec.KeyboardMode.NUMPAD))
     }
 
