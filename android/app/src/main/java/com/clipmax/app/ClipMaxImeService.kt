@@ -2305,7 +2305,8 @@ class ClipMaxImeService : InputMethodService() {
         val backBtn = FrameLayout(this@ClipMaxImeService).apply {
             contentDescription = AppUiStrings.backToKeyboardA11y(keyboardLanguage)
             background = roundedRipple(0, backBtnSize / 2f, 0)
-            val iv = createIconView(IconDrawable(IconType.ARROW_BACK, colorModText, if (isLandscape) 12f else 14f))
+            val backArrow = if (isUiRtl) IconType.ARROW_RIGHT else IconType.ARROW_LEFT
+            val iv = createIconView(IconDrawable(backArrow, colorModText, if (isLandscape) 12f else 14f))
             addView(iv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
             setOnClickListener { exitUnifiedSearch() }
         }
