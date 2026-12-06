@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - main
+      - fix/keyboard-stability-and-interaction-refinement
 
 permissions:
   contents: read
