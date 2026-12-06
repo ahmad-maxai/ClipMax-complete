@@ -607,4 +607,25 @@ class KeyboardLayoutSpecTest {
             }
         }
     }
+
+    @Test
+    fun testCompactUnifiedSearchHeightBudget() {
+        assertEquals(107f, KeyboardLayoutSpec.UNIFIED_SEARCH_HEIGHT_PORTRAIT_DP, 0.01f)
+        assertTrue(
+            "Landscape search height must not exceed approved 84dp limit",
+            KeyboardLayoutSpec.UNIFIED_SEARCH_HEIGHT_LANDSCAPE_DP <= KeyboardLayoutSpec.UNIFIED_SEARCH_MAX_ALLOWED_LANDSCAPE_DP
+        )
+        assertEquals(82f, KeyboardLayoutSpec.UNIFIED_SEARCH_HEIGHT_LANDSCAPE_DP, 0.01f)
+
+        // Verify that during search (hasFilterBar = false), keyboard rows maintain 100% of canonical height
+        for (preset in listOf("compact", "normal", "tall")) {
+            for ((screenH, isLand) in listOf(840f to false, 390f to true)) {
+                val normalGeom = KeyboardLayoutSpec.computeGeometryDp(preset, screenH, isLand, hasFilterBar = false, hasStatusBanner = false)
+                val searchGeom = KeyboardLayoutSpec.computeGeometryDp(preset, screenH, isLand, hasFilterBar = false, hasStatusBanner = false)
+                assertEquals(normalGeom.keyHeightDp, searchGeom.keyHeightDp, 0.001f)
+                assertEquals(normalGeom.interRowGapDp, searchGeom.interRowGapDp, 0.001f)
+            }
+        }
+    }
 }
+

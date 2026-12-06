@@ -262,6 +262,9 @@ class ClipMaxImeService : InputMethodService() {
     private var isEmojiPickerOpen = false
     private var currentMediaSubMode = MediaKeyboardSpec.MediaSubMode.EMOJI
     private var isMediaSearchTyping = false
+    val isUnifiedSearchActive: Boolean
+        get() = isFilterMode || (isEmojiPickerOpen && isMediaSearchTyping)
+    private var unifiedSearchContainer: View? = null
     private var mediaSearchQuery = ""
     private var mediaSearchInputText: TextView? = null
     private var mediaSearchClearBtn: View? = null
@@ -957,7 +960,7 @@ class ClipMaxImeService : InputMethodService() {
                     }
                 }
                 if (action == MotionEvent.ACTION_DOWN) {
-                    if (!isEnabled || isEmojiPickerOpen) return false
+                    if (!isEnabled || (isEmojiPickerOpen && !isMediaSearchTyping)) return false
                     gapRoutedTargetKey = null
                     gapRoutedPointerId = MotionEvent.INVALID_POINTER_ID
                     val directHandled = super.dispatchTouchEvent(ev)
@@ -1227,15 +1230,21 @@ class ClipMaxImeService : InputMethodService() {
         toolbarChipsScroll = null
         suggestionScrollView = null
         suggestionsContainer = null
-
+        unifiedSearchContainer = null
 
         // Apply One-Handed Mode padding
         applyOneHandedPadding()
 
         val viewport = computeCurrentViewportSpec()
 
-        // 1. ClipMax Compact Toolbar (fixed 38dp)
-        content.addView(buildToolbar())
+        // 1. ClipMax Compact Toolbar (fixed 38dp) or Compact Unified Search (107dp portrait / 82dp landscape)
+        if (isUnifiedSearchActive) {
+            val searchArea = buildUnifiedSearchArea()
+            unifiedSearchContainer = searchArea
+            content.addView(searchArea)
+        } else {
+            content.addView(buildToolbar())
+        }
 
         // 2. Canonical Fixed-Height Main Viewport across all IME panels & overlays
         val mainPanelPx = dp(viewport.mainPanelHeightDp).toInt()
@@ -1255,15 +1264,6 @@ class ClipMaxImeService : InputMethodService() {
 
         // Status / In-Flight Banner inside fixed viewport (shrinks flexible panel/rows cleanly without height shift)
         viewportContainer.addView(buildStatusBanner())
-
-        // Live Search Clips Bar or Media Search Bar above panel body when active
-        if (!isSettingsOpen && !isClipboardPanelOpen) {
-            if (isEmojiPickerOpen && isMediaSearchTyping) {
-                viewportContainer.addView(buildMediaSearchInterface(viewport))
-            } else if (isFilterMode) {
-                viewportContainer.addView(buildSearchInterface(viewport))
-            }
-        }
 
         val panelHost = FrameLayout(this).apply {
             clipChildren = false
@@ -2266,73 +2266,80 @@ class ClipMaxImeService : InputMethodService() {
         }
     }
 
-    private fun buildSearchInterface(viewport: KeyboardLayoutSpec.ViewportSpecDp): View = LinearLayout(this).apply {
+    private fun exitUnifiedSearch() {
+        val wasFilterMode = isFilterMode
+        isFilterMode = false
+        isMediaSearchTyping = false
+        keyboardSearchQuery = ""
+        keyboardSearchResults = emptyList()
+        mediaSearchQuery = ""
+        if (wasFilterMode) {
+            modeController.exitSearchClips()
+        }
+        renderFullImeView()
+    }
+
+    private fun buildUnifiedSearchArea(): View = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         layoutDirection = uiLayoutDirection
         setBackgroundColor(colorBg)
-        setPadding(dp(6), dp(viewport.searchTopPaddingDp).toInt(), dp(6), dp(viewport.searchBottomPaddingDp).toInt())
+        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val totalHeightDp = if (isLandscape) KeyboardLayoutSpec.UNIFIED_SEARCH_HEIGHT_LANDSCAPE_DP else KeyboardLayoutSpec.UNIFIED_SEARCH_HEIGHT_PORTRAIT_DP
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(viewport.searchInterfaceHeightDp).toInt()
+            dp(totalHeightDp).toInt()
         )
+        val topPadDp = if (isLandscape) 1 else 2
+        setPadding(dp(6), dp(topPadDp), dp(6), 0)
 
-        val barH = dp(viewport.searchBarHeightDp).toInt()
-        val pillH = (barH - dp(2)).coerceAtLeast(dp(20))
-
-        // Row 1: Search Input Bar (exact measured height from ViewportSpecDp)
-        val barRow = LinearLayout(this@ClipMaxImeService).apply {
+        // 1. Header row (Back button + Title + Done button)
+        val headerH = if (isLandscape) dp(20) else dp(26)
+        val headerRow = LinearLayout(this@ClipMaxImeService).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = uiLayoutDirection
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, barH)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, headerH)
         }
 
-        val pill = LinearLayout(this@ClipMaxImeService).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutDirection = uiLayoutDirection
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), 0, dp(6), 0)
-            background = roundedDrawable(colorKeyBg, dp(8f), colorAccent)
-            layoutParams = LinearLayout.LayoutParams(0, pillH, 1f).apply {
-                marginEnd = dp(6)
-            }
-        }
-        searchPillView = pill
-
-        val searchTv = TextView(this@ClipMaxImeService).apply {
-            text = if (keyboardSearchQuery.isEmpty()) AppUiStrings.searchPlaceholder(keyboardLanguage) else keyboardSearchQuery
-            textSize = 11.5f
-            setTextColor(if (keyboardSearchQuery.isEmpty()) colorHintText else colorKeyText)
-            setSingleLine(true)
-            ellipsize = TextUtils.TruncateAt.START
-            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
-            textDirection = if (keyboardSearchQuery.isEmpty()) View.TEXT_DIRECTION_LOCALE else View.TEXT_DIRECTION_ANY_RTL
-            setIcon(IconDrawable(IconType.SEARCH, colorAccent, 12f), 5f)
-        }
-        searchInputText = searchTv
-        pill.addView(searchTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-
-        val clearBtn = FrameLayout(this@ClipMaxImeService).apply {
-            visibility = if (keyboardSearchQuery.isEmpty()) View.GONE else View.VISIBLE
-            contentDescription = AppUiStrings.clearSearchQueryA11y(keyboardLanguage)
-            background = roundedRipple(colorModBg, dp(10f), 0)
-            val iv = createIconView(IconDrawable(IconType.CLOSE, colorModText, 10f))
+        val backBtnSize = if (isLandscape) dp(20) else dp(24)
+        val backBtn = FrameLayout(this@ClipMaxImeService).apply {
+            contentDescription = AppUiStrings.backToKeyboardA11y(keyboardLanguage)
+            background = roundedRipple(0, backBtnSize / 2f, 0)
+            val iv = createIconView(IconDrawable(IconType.ARROW_BACK, colorModText, if (isLandscape) 12f else 14f))
             addView(iv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-            setOnClickListener {
-                keyboardSearchQuery = ""
-                keyboardSearchResults = items
-                updateSearchUI()
-                renderSearchResults()
+            setOnClickListener { exitUnifiedSearch() }
+        }
+        headerRow.addView(backBtn, LinearLayout.LayoutParams(backBtnSize, backBtnSize))
+
+        val titleText = if (isFilterMode) {
+            AppUiStrings.searchClipsHeader(keyboardLanguage)
+        } else {
+            when (currentMediaSubMode) {
+                MediaKeyboardSpec.MediaSubMode.EMOJI -> AppUiStrings.searchEmojisHeader(keyboardLanguage)
+                MediaKeyboardSpec.MediaSubMode.STICKERS -> AppUiStrings.searchStickersHeader(keyboardLanguage)
+                MediaKeyboardSpec.MediaSubMode.KAOMOJI -> AppUiStrings.kaomojiTabLabel(keyboardLanguage)
             }
         }
-        searchClearBtn = clearBtn
-        pill.addView(clearBtn, LinearLayout.LayoutParams(dp(20), dp(20)))
-        barRow.addView(pill)
+        val titleTv = TextView(this@ClipMaxImeService).apply {
+            text = titleText
+            textSize = if (isLandscape) 11f else 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(colorKeyText)
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            textDirection = View.TEXT_DIRECTION_LOCALE
+        }
+        headerRow.addView(titleTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(8)
+            marginEnd = dp(8)
+        })
 
-        val closeSearchBtn = Button(this@ClipMaxImeService).apply {
+        val doneBtnH = if (isLandscape) dp(20) else dp(24)
+        val doneBtn = Button(this@ClipMaxImeService).apply {
             text = AppUiStrings.doneButton(keyboardLanguage)
             isAllCaps = false
-            textSize = 10.5f
+            textSize = if (isLandscape) 10f else 11f
             typeface = Typeface.DEFAULT_BOLD
             minHeight = 0
             minimumHeight = 0
@@ -2340,35 +2347,117 @@ class ClipMaxImeService : InputMethodService() {
             minimumWidth = 0
             setPadding(dp(10), 0, dp(10), 0)
             setTextColor(colorModText)
-            background = roundedRipple(colorModBg, dp(8f), colorKeyBorder)
-            setOnClickListener {
-                isFilterMode = false
-                keyboardSearchQuery = ""
-                keyboardSearchResults = emptyList()
-                modeController.exitSearchClips()
-                renderFullImeView()
+            background = roundedRipple(colorModBg, dp(6f), colorKeyBorder)
+            setOnClickListener { exitUnifiedSearch() }
+        }
+        headerRow.addView(doneBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, doneBtnH))
+        addView(headerRow)
+
+        val gapHeaderCard = if (isLandscape) dp(1) else dp(2)
+
+        // 2. Rounded Unified Card: contains Results strip + Input pill
+        val cardH = if (isLandscape) dp(59) else dp(77)
+        val card = LinearLayout(this@ClipMaxImeService).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = uiLayoutDirection
+            background = roundedDrawable(colorKeyBg, dp(12f), colorKeyBorder)
+            val cardPadTop = if (isLandscape) dp(2) else dp(4)
+            val cardPadBottom = if (isLandscape) dp(2) else dp(2)
+            val cardPadHoriz = if (isLandscape) dp(4) else dp(6)
+            setPadding(cardPadHoriz, cardPadTop, cardPadHoriz, cardPadBottom)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cardH).apply {
+                topMargin = gapHeaderCard
             }
         }
-        barRow.addView(closeSearchBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, pillH))
-        addView(barRow)
 
-        // Row 2: Live Filtered Clip Results Strip (exact measured height from ViewportSpecDp)
+        // Inside Card: Row 1 = Results Strip
+        val stripH = if (isLandscape) dp(30) else dp(40)
         val resultsScroll = HorizontalScrollView(this@ClipMaxImeService).apply {
             isHorizontalScrollBarEnabled = false
             layoutDirection = uiLayoutDirection
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(viewport.searchResultsHeightDp).toInt()).apply {
-                topMargin = dp(viewport.searchResultsTopMarginDp).toInt()
-            }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, stripH)
         }
         val resultsRow = LinearLayout(this@ClipMaxImeService).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = uiLayoutDirection
             gravity = Gravity.CENTER_VERTICAL
-            setPaddingRelative(dp(2), 0, dp(8), 0)
+            setPaddingRelative(dp(2), 0, dp(4), 0)
         }
         searchResultsContainer = resultsRow
+        mediaSearchResultsStrip = resultsRow
         resultsScroll.addView(resultsRow, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        addView(resultsScroll)
+        card.addView(resultsScroll)
+
+        // Gap inside Card
+        val gapCardInside = if (isLandscape) dp(2) else dp(3)
+
+        // Inside Card: Row 2 = Search Input Pill
+        val pillH = if (isLandscape) dp(22) else dp(28)
+        val pill = LinearLayout(this@ClipMaxImeService).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = uiLayoutDirection
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(6), 0)
+            background = roundedDrawable(colorBg, dp(pillH / 2f), colorAccent)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, pillH).apply {
+                topMargin = gapCardInside
+            }
+        }
+        searchPillView = pill
+
+        val isMedia = isEmojiPickerOpen && isMediaSearchTyping
+        val currentQuery = if (isMedia) mediaSearchQuery else keyboardSearchQuery
+        val placeholder = if (isMedia) {
+            when (currentMediaSubMode) {
+                MediaKeyboardSpec.MediaSubMode.EMOJI -> AppUiStrings.searchEmojisPlaceholder(keyboardLanguage)
+                MediaKeyboardSpec.MediaSubMode.STICKERS -> AppUiStrings.searchStickersPlaceholder(keyboardLanguage)
+                MediaKeyboardSpec.MediaSubMode.KAOMOJI -> AppUiStrings.searchKaomojiPlaceholder(keyboardLanguage)
+            }
+        } else {
+            AppUiStrings.searchPlaceholder(keyboardLanguage)
+        }
+
+        val queryTv = TextView(this@ClipMaxImeService).apply {
+            text = if (currentQuery.isEmpty()) placeholder else currentQuery
+            textSize = if (isLandscape) 10.5f else 11.5f
+            setTextColor(if (currentQuery.isEmpty()) colorHintText else colorKeyText)
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            textDirection = if (currentQuery.isEmpty()) View.TEXT_DIRECTION_LOCALE else View.TEXT_DIRECTION_ANY_RTL
+            setIcon(IconDrawable(IconType.SEARCH, colorAccent, if (isLandscape) 10f else 12f), 5f)
+        }
+        searchInputText = queryTv
+        mediaSearchInputText = queryTv
+        pill.addView(queryTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val clearBtn = FrameLayout(this@ClipMaxImeService).apply {
+            visibility = if (currentQuery.isEmpty()) View.GONE else View.VISIBLE
+            contentDescription = AppUiStrings.clearSearchQueryA11y(keyboardLanguage)
+            background = roundedRipple(colorModBg, dp(10f), 0)
+            val iv = createIconView(IconDrawable(IconType.CLOSE, colorModText, 10f))
+            addView(iv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            setOnClickListener {
+                if (isFilterMode) {
+                    keyboardSearchQuery = ""
+                    keyboardSearchResults = items
+                    updateSearchUI()
+                    renderSearchResults()
+                }
+                if (isEmojiPickerOpen && isMediaSearchTyping) {
+                    mediaSearchQuery = ""
+                    updateMediaSearchUI()
+                    renderMediaSearchStripResults()
+                }
+            }
+        }
+        searchClearBtn = clearBtn
+        mediaSearchClearBtn = clearBtn
+        val clearBtnSize = if (isLandscape) dp(18) else dp(20)
+        pill.addView(clearBtn, LinearLayout.LayoutParams(clearBtnSize, clearBtnSize))
+        card.addView(pill)
+
+        addView(card)
     }
 
     private fun renderSearchResults() {
@@ -2407,7 +2496,8 @@ class ClipMaxImeService : InputMethodService() {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(10), dp(4), dp(10), dp(4))
                 background = roundedRipple(colorChipBg, dp(10f), colorChipBorder)
-                val chipH = (dp(computeCurrentViewportSpec().searchResultsHeightDp).toInt() - dp(4)).coerceAtLeast(dp(26))
+                val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                val chipH = if (isLandscape) dp(26).toInt() else dp(34).toInt()
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, chipH).apply {
                     marginEnd = dp(6)
                 }
@@ -3916,9 +4006,22 @@ class ClipMaxImeService : InputMethodService() {
 
     private fun enforceCanonicalImeDimensions() {
         val viewport = computeCurrentViewportSpec()
+        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val searchAreaH = if (isLandscape) KeyboardLayoutSpec.UNIFIED_SEARCH_HEIGHT_LANDSCAPE_DP else KeyboardLayoutSpec.UNIFIED_SEARCH_HEIGHT_PORTRAIT_DP
+        val topAreaH = if (isUnifiedSearchActive) searchAreaH else viewport.toolbarHeightDp
+        val topAreaPx = dp(topAreaH).toInt()
         val toolbarPx = dp(viewport.toolbarHeightDp).toInt()
         val mainPanelPx = dp(viewport.mainPanelHeightDp).toInt()
-        val totalSurfacePx = toolbarPx + mainPanelPx
+        val totalSurfacePx = topAreaPx + mainPanelPx
+
+        val searchView = unifiedSearchContainer
+        if (searchView != null) {
+            val lp = searchView.layoutParams
+            if (lp != null && lp.height != topAreaPx) {
+                lp.height = topAreaPx
+                searchView.layoutParams = lp
+            }
+        }
 
         val toolbar = toolbarContainer
         if (toolbar != null) {
@@ -3985,7 +4088,7 @@ class ClipMaxImeService : InputMethodService() {
             heightPref = heightPref,
             screenHeightDp = screenHeightDp,
             isLandscape = isLandscape,
-            hasFilterBar = isFilterMode || (isEmojiPickerOpen && isMediaSearchTyping),
+            hasFilterBar = false,
             hasStatusBanner = isInserting || isPasswordTarget
         )
         currentLayoutGeometry = geom
@@ -4976,7 +5079,7 @@ class ClipMaxImeService : InputMethodService() {
     }
 
     private fun showMediaStatusBanner(msg: String) {
-        val root = emojiPickerRoot
+        val root = emojiPickerRoot ?: imeRootFrame
         if (root == null) {
             setStatus(msg)
             return
@@ -5085,7 +5188,7 @@ class ClipMaxImeService : InputMethodService() {
     }
 
     private fun showRichMediaFallbackBanner(msg: String, file: File, mimeType: String, title: String) {
-        val root = emojiPickerRoot
+        val root = emojiPickerRoot ?: imeRootFrame
         if (root == null) {
             setStatus(msg)
             return
@@ -5272,7 +5375,8 @@ class ClipMaxImeService : InputMethodService() {
         val inPackStore = currentMediaSubMode == MediaKeyboardSpec.MediaSubMode.STICKERS && isStickerPackManagerOpen
         val isSearching = !inPackStore && mediaSearchQuery.isNotBlank()
         val showSearchLabel = !inPackStore && (isSearching ||
-            currentMediaSubMode == MediaKeyboardSpec.MediaSubMode.EMOJI)
+            currentMediaSubMode == MediaKeyboardSpec.MediaSubMode.EMOJI ||
+            currentMediaSubMode == MediaKeyboardSpec.MediaSubMode.STICKERS)
 
         if (inPackStore) {
             val installedCount = stickerPackManager.installedPacks().size
@@ -6081,18 +6185,8 @@ class ClipMaxImeService : InputMethodService() {
         dismissEmojiRemoveOverlay()
         shiftStateMachine.onNonLetterInput()
         doubleSpacePeriodController.reset()
-        val committed = if (isEmojiPickerOpen && isMediaSearchTyping) {
-            mediaSearchQuery += emoji
-            updateMediaSearchUI()
-            renderMediaSearchStripResults()
-            true
-        } else if (isFilterMode) {
-            keyboardSearchQuery += emoji
-            updateSearchUI()
-            runKeyboardSearch()
-            true
-        } else {
-            val conn = currentInputConnection ?: return
+        val conn = currentInputConnection
+        val committed = if (conn != null) {
             insertionHistory.invalidateImmediateBackspaceRevert()
             lastRevertOriginalWord = null
             clearTypingSuggestionsView()
@@ -6103,12 +6197,11 @@ class ClipMaxImeService : InputMethodService() {
             updateInsertionHistoryButtons()
             syncAutoCapitalization(preserveManualShift = false, predictedBeforeText = shadowEditor.beforeText(48))
             didCommit
-        }
-        if (committed) {
-            recentEmojiHistory.record(emoji)
-            persistRecentEmojis()
-            refreshRecentEmojiSectionInPlace()
-        }
+        } else false
+
+        recentEmojiHistory.record(emoji)
+        persistRecentEmojis()
+        refreshRecentEmojiSectionInPlace()
     }
 
     // -------------------------------------------------------------------------
@@ -6979,146 +7072,27 @@ class ClipMaxImeService : InputMethodService() {
         dismissPasteUndoCapsule()
         shiftStateMachine.onNonLetterInput()
         doubleSpacePeriodController.reset()
-        val committed = if (isEmojiPickerOpen && isMediaSearchTyping) {
-            mediaSearchQuery += kaomoji
-            updateMediaSearchUI()
-            renderMediaSearchStripResults()
-            true
-        } else if (isFilterMode) {
-            keyboardSearchQuery += kaomoji
-            updateSearchUI()
-            runKeyboardSearch()
-            true
-        } else {
-            val conn = currentInputConnection
-            if (conn == null) {
-                showMediaStatusBanner(AppUiStrings.noActiveTextFieldStatus(keyboardLanguage))
-                return
-            }
-            insertionHistory.invalidateImmediateBackspaceRevert()
-            lastRevertOriginalWord = null
-            clearTypingSuggestionsView()
-            val didCommit = commitTextSafely(conn, kaomoji, 1)
-            if (didCommit) {
-                shadowEditor.onCommitText(kaomoji)
-            }
-            updateInsertionHistoryButtons()
-            syncAutoCapitalization(preserveManualShift = false, predictedBeforeText = shadowEditor.beforeText(48))
-            didCommit
+        val conn = currentInputConnection
+        if (conn == null) {
+            showMediaStatusBanner(AppUiStrings.noActiveTextFieldStatus(keyboardLanguage))
+            return
         }
-        if (committed) {
+        insertionHistory.invalidateImmediateBackspaceRevert()
+        lastRevertOriginalWord = null
+        clearTypingSuggestionsView()
+        val didCommit = commitTextSafely(conn, kaomoji, 1)
+        if (didCommit) {
+            shadowEditor.onCommitText(kaomoji)
             recentKaomojiHistory.record(kaomoji)
             persistRecentKaomojis()
         }
+        updateInsertionHistoryButtons()
+        syncAutoCapitalization(preserveManualShift = false, predictedBeforeText = shadowEditor.beforeText(48))
     }
 
     // -------------------------------------------------------------------------
     // INLINE KEYBOARD INTERFACE FOR MEDIA SEARCH
     // -------------------------------------------------------------------------
-    private fun buildMediaSearchInterface(viewport: KeyboardLayoutSpec.ViewportSpecDp): View = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        layoutDirection = uiLayoutDirection
-        setBackgroundColor(colorBg)
-        setPadding(dp(6), dp(viewport.searchTopPaddingDp).toInt(), dp(6), dp(viewport.searchBottomPaddingDp).toInt())
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(viewport.searchInterfaceHeightDp).toInt()
-        )
-
-        val barH = dp(viewport.searchBarHeightDp).toInt()
-        val pillH = (barH - dp(2)).coerceAtLeast(dp(20))
-
-        val barRow = LinearLayout(this@ClipMaxImeService).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutDirection = uiLayoutDirection
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, barH)
-        }
-
-        val pill = LinearLayout(this@ClipMaxImeService).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutDirection = uiLayoutDirection
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), 0, dp(6), 0)
-            background = roundedDrawable(colorKeyBg, dp(8f), colorAccent)
-            layoutParams = LinearLayout.LayoutParams(0, pillH, 1f).apply {
-                marginEnd = dp(6)
-            }
-        }
-
-        val placeholder = when (currentMediaSubMode) {
-            MediaKeyboardSpec.MediaSubMode.EMOJI -> AppUiStrings.searchEmojisPlaceholder(keyboardLanguage)
-            MediaKeyboardSpec.MediaSubMode.STICKERS -> AppUiStrings.searchStickersPlaceholder(keyboardLanguage)
-            MediaKeyboardSpec.MediaSubMode.KAOMOJI -> AppUiStrings.searchKaomojiPlaceholder(keyboardLanguage)
-        }
-
-        val queryTv = TextView(this@ClipMaxImeService).apply {
-            text = if (mediaSearchQuery.isEmpty()) placeholder else mediaSearchQuery
-            textSize = 11.5f
-            setTextColor(if (mediaSearchQuery.isEmpty()) colorHintText else colorKeyText)
-            setSingleLine(true)
-            ellipsize = TextUtils.TruncateAt.START
-            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
-            textDirection = if (mediaSearchQuery.isEmpty()) View.TEXT_DIRECTION_LOCALE else View.TEXT_DIRECTION_ANY_RTL
-            setIcon(IconDrawable(IconType.SEARCH, colorAccent, 12f), 5f)
-        }
-        mediaSearchInputText = queryTv
-        pill.addView(queryTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-
-        val clearBtn = FrameLayout(this@ClipMaxImeService).apply {
-            visibility = if (mediaSearchQuery.isEmpty()) View.GONE else View.VISIBLE
-            contentDescription = AppUiStrings.clearSearchQueryA11y(keyboardLanguage)
-            background = roundedRipple(colorModBg, dp(10f), 0)
-            val iv = createIconView(IconDrawable(IconType.CLOSE, colorModText, 10f))
-            addView(iv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-            setOnClickListener {
-                mediaSearchQuery = ""
-                updateMediaSearchUI()
-                renderMediaSearchStripResults()
-            }
-        }
-        mediaSearchClearBtn = clearBtn
-        pill.addView(clearBtn, LinearLayout.LayoutParams(dp(20), dp(20)))
-        barRow.addView(pill)
-
-        val doneBtn = Button(this@ClipMaxImeService).apply {
-            text = AppUiStrings.doneButton(keyboardLanguage)
-            isAllCaps = false
-            textSize = 10.5f
-            typeface = Typeface.DEFAULT_BOLD
-            minHeight = 0
-            minimumHeight = 0
-            minWidth = 0
-            minimumWidth = 0
-            setPadding(dp(10), 0, dp(10), 0)
-            setTextColor(colorModText)
-            background = roundedRipple(colorModBg, dp(8f), colorKeyBorder)
-            setOnClickListener {
-                isMediaSearchTyping = false
-                renderFullImeView()
-            }
-        }
-        barRow.addView(doneBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, pillH))
-        addView(barRow)
-
-        val resultsScroll = HorizontalScrollView(this@ClipMaxImeService).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutDirection = uiLayoutDirection
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(viewport.searchResultsHeightDp).toInt()).apply {
-                topMargin = dp(viewport.searchResultsTopMarginDp).toInt()
-            }
-        }
-        val resultsRow = LinearLayout(this@ClipMaxImeService).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutDirection = uiLayoutDirection
-            gravity = Gravity.CENTER_VERTICAL
-            setPaddingRelative(dp(2), 0, dp(8), 0)
-        }
-        mediaSearchResultsStrip = resultsRow
-        resultsScroll.addView(resultsRow, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        addView(resultsScroll)
-    }
-
     private fun updateMediaSearchUI() {
         val placeholder = when (currentMediaSubMode) {
             MediaKeyboardSpec.MediaSubMode.EMOJI -> AppUiStrings.searchEmojisPlaceholder(keyboardLanguage)
@@ -7133,7 +7107,8 @@ class ClipMaxImeService : InputMethodService() {
     private fun renderMediaSearchStripResults() {
         val container = mediaSearchResultsStrip ?: return
         container.removeAllViews()
-        val chipH = (dp(computeCurrentViewportSpec().searchResultsHeightDp).toInt() - dp(4)).coerceAtLeast(dp(26))
+        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val chipH = if (isLandscape) dp(26).toInt() else dp(34).toInt()
 
         when (currentMediaSubMode) {
             MediaKeyboardSpec.MediaSubMode.EMOJI -> {
@@ -7151,15 +7126,14 @@ class ClipMaxImeService : InputMethodService() {
                 list.forEach { emoji ->
                     val tv = TextView(this).apply {
                         text = emoji
-                        textSize = 20f
+                        textSize = if (isLandscape) 17f else 20f
                         gravity = Gravity.CENTER
                         includeFontPadding = false
                         setPadding(dp(8), 0, dp(8), 0)
                         background = roundedRipple(colorChipBg, dp(10f), colorChipBorder)
                         setOnClickListener {
-                            isMediaSearchTyping = false
                             handleEmojiPress(emoji)
-                            renderFullImeView()
+                            exitUnifiedSearch()
                         }
                     }
                     container.addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, chipH).apply { marginEnd = dp(6) })
@@ -7192,8 +7166,7 @@ class ClipMaxImeService : InputMethodService() {
                         loadStickerBitmapAsync(st.assetPath, iv, gen, st)
                         addView(iv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
                         setOnClickListener {
-                            isMediaSearchTyping = false
-                            renderFullImeView()
+                            exitUnifiedSearch()
                             handleStickerPress(st)
                         }
                     }
@@ -7216,15 +7189,14 @@ class ClipMaxImeService : InputMethodService() {
                 list.forEach { kao ->
                     val tv = TextView(this).apply {
                         text = kao
-                        textSize = 12.5f
+                        textSize = if (isLandscape) 11f else 12.5f
                         setTextColor(colorKeyText)
                         gravity = Gravity.CENTER
                         setPadding(dp(10), 0, dp(10), 0)
                         background = roundedRipple(colorChipBg, dp(10f), colorChipBorder)
                         setOnClickListener {
-                            isMediaSearchTyping = false
                             handleKaomojiPress(kao)
-                            renderFullImeView()
+                            exitUnifiedSearch()
                         }
                     }
                     container.addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, chipH).apply { marginEnd = dp(6) })
@@ -8584,15 +8556,8 @@ class ClipMaxImeService : InputMethodService() {
         doubleSpacePeriodController.reset()
         val resolution = resolveCurrentActionKey()
         shiftStateMachine.onNonLetterInput()
-        if (isEmojiPickerOpen && isMediaSearchTyping) {
-            isMediaSearchTyping = false
-            renderFullImeView()
-        } else if (resolution.isFilterDismiss || isFilterMode) {
-            isFilterMode = false
-            keyboardSearchQuery = ""
-            keyboardSearchResults = emptyList()
-            modeController.exitSearchClips()
-            renderFullImeView()
+        if (isUnifiedSearchActive || resolution.isFilterDismiss) {
+            exitUnifiedSearch()
         } else {
             val conn = currentInputConnection ?: return
             val actionId = resolution.editorActionId
@@ -9421,8 +9386,7 @@ class ClipMaxImeService : InputMethodService() {
             }
             if (isEmojiPickerOpen && isMediaSearchTyping) {
                 if (!event.isCanceled) {
-                    isMediaSearchTyping = false
-                    renderFullImeView()
+                    exitUnifiedSearch()
                 }
                 return true
             }

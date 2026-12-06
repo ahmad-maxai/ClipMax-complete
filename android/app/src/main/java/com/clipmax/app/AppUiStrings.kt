@@ -277,7 +277,15 @@ internal object AppUiStrings {
 
     // -------------------------------------------------------------------------
     // Search Panel
-    // -------------------------------------------------------------------------
+    fun searchClipsHeader(locale: String?): String =
+        if (isArabic(locale)) "البحث في المقاطع" else "Search Clips"
+
+    fun searchEmojisHeader(locale: String?): String =
+        if (isArabic(locale)) "البحث في الرموز التعبيرية" else "Search Emoji"
+
+    fun searchStickersHeader(locale: String?): String =
+        if (isArabic(locale)) "البحث في الملصقات" else "Search Stickers"
+
     fun searchPlaceholder(locale: String?): String =
         if (isArabic(locale)) "اكتب أدناه للبحث في المقاطع…" else "Type below to search clips…"
 

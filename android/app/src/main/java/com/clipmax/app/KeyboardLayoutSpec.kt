@@ -231,6 +231,9 @@ internal object KeyboardLayoutSpec {
 
     const val TOOLBAR_HEIGHT_DP = 38f
     const val STATUS_BANNER_HEIGHT_DP = 24f
+    const val UNIFIED_SEARCH_HEIGHT_PORTRAIT_DP = 107f
+    const val UNIFIED_SEARCH_HEIGHT_LANDSCAPE_DP = 82f
+    const val UNIFIED_SEARCH_MAX_ALLOWED_LANDSCAPE_DP = 84f
 
     enum class KeyboardMode(val modeIndex: Int) {
         ALPHA(0),
