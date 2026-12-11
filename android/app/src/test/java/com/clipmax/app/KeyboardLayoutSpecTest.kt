@@ -655,27 +655,26 @@ class KeyboardLayoutSpecTest {
         assertEquals(56f, visibleClearance3BtnDp, 0.01f)
 
         // 2. Owner's Primary Phone (720x1600, Gesture Navigation):
-        // Nav bar is minimal / 0dp. WindowManager places IME at screen bottom (windowOffset = 0).
-        // Must preserve exact approved 12dp comfort padding (24px) yielding ~48dp clearance.
+        // Gesture IME bar offset is ~28dp (56px); internal navBottom inside window <= 28dp (e.g., 0px).
+        // Must preserve exact approved 12dp comfort padding (24px) yielding 96px (48dp) visible clearance.
+        val gestureWindowOffsetPx = (28f * density).toInt() // 56px
         val paddingGesture = KeyboardLayoutSpec.resolveImeBottomPaddingPx(
             navBottomPx = 0,
             gestureBottomPx = 0,
             density = density,
-            windowOffsetFromScreenBottomPx = 0
+            windowOffsetFromScreenBottomPx = gestureWindowOffsetPx
         )
         assertEquals(24, paddingGesture) // 12dp * 2.0 = 24px
 
-        val visibleClearanceGesturePx = keyRowBottomPadPx + paddingGesture + 0
+        val visibleClearanceGesturePx = keyRowBottomPadPx + paddingGesture + gestureWindowOffsetPx
         val visibleClearanceGestureDp = visibleClearanceGesturePx / density
-        // 16px (8dp) + 24px (12dp) = 40dp (or with small ~16px gesture line = ~48dp)
-        assertTrue(
-            "Gesture visible clearance must be natural comfort buffer (~40-48dp)",
-            visibleClearanceGestureDp in 40f..48f
-        )
+        // 16px (8dp row bottom) + 24px (12dp comfort pad) + 56px (28dp gesture nav bar) = 96px (48dp)
+        assertEquals(96, visibleClearanceGesturePx)
+        assertEquals(48f, visibleClearanceGestureDp, 0.01f)
 
         // 3. Consistency between 3-Button and Gesture Navigation:
-        // Visible clearance difference between 3-button (56dp) and gesture (40-48dp)
-        // must be <= 16dp (natural system bar delta), eliminating the previous 56dp vs 104dp canyon!
+        // Visible clearance difference between 3-button (56dp) and gesture (48dp)
+        // is 8dp (<= 16dp natural system bar delta), eliminating the previous 48dp vs 103.5dp canyon!
         val clearanceDeltaDp = Math.abs(visibleClearance3BtnDp - visibleClearanceGestureDp)
         assertTrue("Clearance difference across nav modes must be <= 16dp", clearanceDeltaDp <= 16f)
 

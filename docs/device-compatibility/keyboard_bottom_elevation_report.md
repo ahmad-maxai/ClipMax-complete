@@ -69,10 +69,10 @@ if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
 | **Navigation Bar Inset (`navBottom`)** | **$48\text{dp}$ ($96\text{px}$)** | **$0\text{dp} - 16\text{dp}$ ($\le 28\text{dp}$)** |
 | **Condition `navBottom > dp(28)`** | **TRUE** $\rightarrow$ returned $48\text{dp}$ ($96\text{px}$) padding | **FALSE** $\rightarrow$ took `else` branch |
 | **Internal Padding (`root.paddingBottom`)** | **$96\text{px}$ ($48\text{dp}$)** | **$24\text{px}$ ($12\text{dp}$)** (comfort fallback) |
-| **WindowManager External Offset** | **$96\text{px}$ ($48\text{dp}$)** (above 3-button bar) | **$0\text{px}$** (docked at screen bottom) |
+| **WindowManager External Offset** | **$96\text{px}$ ($48\text{dp}$)** (above 3-button bar) | **~$56\text{px}$ ($28\text{dp}$)** (above gesture IME bar) |
 | **Total Row 4 Elevation to Screen Bottom** | **$207\text{px}$ ($103.5\text{dp}$)** ⚠️ *(Abnormal double gap)* | **$96\text{px}$ ($48\text{dp}$)** ✅ *(Normal & natural)* |
 
-On the owner's phone, because `navBottom` was $\le 28\text{dp}$, the condition `navBottom > dp(28)` evaluated to `false`. It executed `maxOf(navBottom, maxOf(gestureBottom, dp(12))) = dp(12)` (24px). Combined with the base key row bottom margin of 8dp (16px), the visible distance was 48dp (96px). This masked the underlying flaw until tested on a 3-button navigation device.
+On the owner's phone, because `navBottom` was $\le 28\text{dp}$, the condition `navBottom > dp(28)` evaluated to `false`. It executed `maxOf(navBottom, maxOf(gestureBottom, dp(12))) = dp(12)` (24px). Combined with the base key row bottom margin of 8dp (16px) and gesture IME bar offset (~28dp / 56px), the visible distance was 48dp (96px). This masked the underlying flaw until tested on a 3-button navigation device.
 
 ---
 
@@ -108,7 +108,8 @@ fun resolveImeBottomPaddingPx(
     // If window placement is measured:
     if (windowOffsetFromScreenBottomPx >= 0) {
         val unhandledNavPx = maxOf(0, navBottomPx - windowOffsetFromScreenBottomPx)
-        return if (unhandledNavPx > 0) {
+        val roundingTolerancePx = (4f * density).toInt()
+        return if (unhandledNavPx > roundingTolerancePx) {
             maxOf(unhandledNavPx, minComfortPx)
         } else {
             0
@@ -153,7 +154,7 @@ All measurements below use density $2.0\text{x}$ ($1\text{dp} = 2\text{px}$).
 |---|---|---|---|
 | **Physical Display Height** | $1600\text{ px}$ ($800\text{ dp}$) | $1600\text{ px}$ ($800\text{ dp}$) | Unchanged |
 | **Navigation Mode** | Gesture Navigation | Gesture Navigation | Unchanged |
-| **IME Window Bottom On Screen** | $y = 1600$ | $y = 1600$ | Unchanged |
+| **IME Window Bottom On Screen** | ~$y = 1544$ (above gesture bar) | ~$y = 1544$ (above gesture bar) | Unchanged |
 | **IME Internal Padding (`paddingBottom`)** | **$24\text{ px}$ ($12\text{ dp}$)** | **$24\text{ px}$ ($12\text{ dp}$)** | **100% Preserved** |
 | **Row 4 Key Height** | $90\text{ px}$ ($45\text{ dp}$) | $90\text{ px}$ ($45\text{ dp}$) | Unchanged |
 | **Row 4 Bottom Boundary** | $y = 1504$ | $y = 1504$ | **100% Preserved** |
