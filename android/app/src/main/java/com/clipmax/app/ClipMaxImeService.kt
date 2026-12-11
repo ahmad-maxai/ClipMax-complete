@@ -687,6 +687,33 @@ class ClipMaxImeService : InputMethodService() {
         }
     }
 
+    private fun resolveFullDisplayHeightPx(): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val maxH = Api30ImeWindowCompat.readMaximumWindowHeightPx(this)
+            if (maxH > 0) return maxH
+        }
+        val dm = resources.displayMetrics
+        val wm = runCatching { getSystemService(WINDOW_SERVICE) as? WindowManager }.getOrNull()
+        if (wm != null) {
+            val realMetrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            runCatching { wm.defaultDisplay?.getRealMetrics(realMetrics) }
+            if (realMetrics.heightPixels > 0) return realMetrics.heightPixels
+        }
+        return dm.heightPixels
+    }
+
+    private fun resolveWindowBottomElevationOffsetPx(): Int {
+        val root = imeRootFrame ?: return -1
+        val decor = window?.window?.decorView ?: root.rootView ?: return -1
+        if (!decor.isAttachedToWindow || decor.height <= 0) return -1
+        val loc = IntArray(2)
+        decor.getLocationOnScreen(loc)
+        val decorBottom = loc[1] + decor.height
+        val displayHeight = resolveFullDisplayHeightPx()
+        return (displayHeight - decorBottom).coerceAtLeast(0)
+    }
+
     private fun resolveBottomInsetFromInsets(insets: WindowInsets): Int {
         val (navBottom, gestureBottom) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Api30ImeWindowCompat.readBottomInsets(insets)
@@ -697,15 +724,13 @@ class ClipMaxImeService : InputMethodService() {
             insets.systemWindowInsetBottom to 0
         }
 
-        // Keep the complete bottom key row visible and usable.
-        // If 3-button navigation is active (navBottom > 28dp), use navBottom directly.
-        // If gesture navigation or edge-to-edge, apply max(navBottom, gestureBottom, dp(12))
-        // ensuring keys never sit flush on top of the gesture navigation bar.
-        return if (navBottom > dp(28)) {
-            navBottom
-        } else {
-            maxOf(navBottom, maxOf(gestureBottom, dp(12)))
-        }
+        val windowOffset = resolveWindowBottomElevationOffsetPx()
+        return KeyboardLayoutSpec.resolveImeBottomPaddingPx(
+            navBottomPx = navBottom,
+            gestureBottomPx = gestureBottom,
+            density = resources.displayMetrics.density,
+            windowOffsetFromScreenBottomPx = windowOffset
+        )
     }
 
     private fun resolveInitialBottomInsetPx(): Int {
@@ -722,7 +747,12 @@ class ClipMaxImeService : InputMethodService() {
         if (lastKnownBottomInsetPx >= 0) {
             return lastKnownBottomInsetPx
         }
-        return dp(12)
+        return KeyboardLayoutSpec.resolveImeBottomPaddingPx(
+            navBottomPx = 0,
+            gestureBottomPx = 0,
+            density = resources.displayMetrics.density,
+            windowOffsetFromScreenBottomPx = -1
+        )
     }
 
     private fun updateWindowInsets(insets: WindowInsets) {
@@ -732,6 +762,7 @@ class ClipMaxImeService : InputMethodService() {
         lastKnownBottomInsetPx = bottomPadding
         if (root.paddingBottom != bottomPadding) {
             root.setPadding(0, 0, 0, bottomPadding)
+            enforceCanonicalImeDimensions()
         }
     }
 
@@ -843,7 +874,9 @@ class ClipMaxImeService : InputMethodService() {
         }
         root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
-                v.rootWindowInsets?.let { updateWindowInsets(it) } ?: v.requestApplyInsets()
+                v.post {
+                    v.rootWindowInsets?.let { updateWindowInsets(it) } ?: v.requestApplyInsets()
+                }
             }
             override fun onViewDetachedFromWindow(v: View) = Unit
         })

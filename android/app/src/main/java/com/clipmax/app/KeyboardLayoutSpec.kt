@@ -922,6 +922,55 @@ internal object KeyboardLayoutSpec {
     }
 
     /**
+     * Resolves the required internal IME bottom padding to guarantee natural, consistent
+     * visible bottom elevation across Android navigation configurations (3-button, 2-button,
+     * gesture navigation, and edge-to-edge).
+     *
+     * In standard Android IME architecture, the WindowManager positions the IME window
+     * ABOVE the 3-button system navigation bar (windowOffsetFromScreenBottomPx >= navBottomPx).
+     * Double-counting the navigation bar by adding navBottomPx as internal padding causes
+     * an excessive gap (e.g., 207px / 103.5dp).
+     *
+     * Under gesture navigation or edge-to-edge layout (where the window reaches the screen
+     * bottom or navBottom <= 28dp), this preserves the exact approved touch comfort clearance
+     * (min 12dp) matching the owner's primary device and Gboard baseline.
+     */
+    fun resolveImeBottomPaddingPx(
+        navBottomPx: Int,
+        gestureBottomPx: Int,
+        density: Float,
+        windowOffsetFromScreenBottomPx: Int = -1
+    ): Int {
+        val minComfortPx = (12f * density).toInt()
+        val navThresholdPx = (28f * density).toInt()
+
+        // 1. Gesture navigation (navBottom <= 28dp):
+        // Preserve exact approved baseline behavior from owner phone:
+        // keys sit comfortably above the gesture indicator with min 12dp comfort padding.
+        if (navBottomPx <= navThresholdPx) {
+            return maxOf(navBottomPx, maxOf(gestureBottomPx, minComfortPx))
+        }
+
+        // 2. 3-Button or 2-Button navigation (navBottom > 28dp):
+        // Standard Android WindowManager places the IME window ABOVE the navigation bar.
+        // If window placement is measured:
+        if (windowOffsetFromScreenBottomPx >= 0) {
+            val unhandledNavPx = maxOf(0, navBottomPx - windowOffsetFromScreenBottomPx)
+            // If window is edge-to-edge behind the navigation bar, pad by unhandledNavPx:
+            return if (unhandledNavPx > 0) {
+                maxOf(unhandledNavPx, minComfortPx)
+            } else {
+                0
+            }
+        }
+
+        // Default / pre-attached for 3-button navigation:
+        // Standard non-edge-to-edge IME window sits on top of the navigation bar,
+        // so no internal padding is needed (avoids double-counting the 48dp nav bar).
+        return 0
+    }
+
+    /**
      * Pure JVM touch state machine for dual-function keys (short tap -> primary letter,
      * hold >= threshold -> single long-press number insertion without duplicate letter or key repeat).
      */

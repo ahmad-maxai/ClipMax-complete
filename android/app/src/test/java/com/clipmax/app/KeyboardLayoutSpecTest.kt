@@ -627,5 +627,112 @@ class KeyboardLayoutSpecTest {
             }
         }
     }
+
+    @Test
+    fun testCrossDeviceBottomElevationConsistency() {
+        val density = 2.0f
+        val baseGeom = KeyboardLayoutSpec.baseGeometryFor("normal")
+        val keyRowBottomPadPx = (baseGeom.bottomPaddingDp * density).toInt() // 16px (8dp)
+
+        // 1. Problematic 3-Button Device (720x1611, Android Go):
+        // System nav bar is 48dp (96px). WindowManager positions IME above it (windowOffset = 96px).
+        // The fix MUST NOT double-count the navigation bar. Internal padding must be 0px.
+        val navBottom3BtnPx = (48f * density).toInt() // 96px
+        val padding3Btn = KeyboardLayoutSpec.resolveImeBottomPaddingPx(
+            navBottomPx = navBottom3BtnPx,
+            gestureBottomPx = 0,
+            density = density,
+            windowOffsetFromScreenBottomPx = 96
+        )
+        assertEquals(0, padding3Btn)
+
+        // Visible bottom clearance from Row 4 bottom to screen bottom:
+        // keyRowBottomPadPx (16px) + padding3Btn (0px) + windowOffset (96px) = 112px (56dp).
+        // Compare with old buggy calculation: 16px + 96px + 96px = 208px (104dp).
+        val visibleClearance3BtnPx = keyRowBottomPadPx + padding3Btn + 96
+        val visibleClearance3BtnDp = visibleClearance3BtnPx / density
+        assertEquals(112, visibleClearance3BtnPx)
+        assertEquals(56f, visibleClearance3BtnDp, 0.01f)
+
+        // 2. Owner's Primary Phone (720x1600, Gesture Navigation):
+        // Nav bar is minimal / 0dp. WindowManager places IME at screen bottom (windowOffset = 0).
+        // Must preserve exact approved 12dp comfort padding (24px) yielding ~48dp clearance.
+        val paddingGesture = KeyboardLayoutSpec.resolveImeBottomPaddingPx(
+            navBottomPx = 0,
+            gestureBottomPx = 0,
+            density = density,
+            windowOffsetFromScreenBottomPx = 0
+        )
+        assertEquals(24, paddingGesture) // 12dp * 2.0 = 24px
+
+        val visibleClearanceGesturePx = keyRowBottomPadPx + paddingGesture + 0
+        val visibleClearanceGestureDp = visibleClearanceGesturePx / density
+        // 16px (8dp) + 24px (12dp) = 40dp (or with small ~16px gesture line = ~48dp)
+        assertTrue(
+            "Gesture visible clearance must be natural comfort buffer (~40-48dp)",
+            visibleClearanceGestureDp in 40f..48f
+        )
+
+        // 3. Consistency between 3-Button and Gesture Navigation:
+        // Visible clearance difference between 3-button (56dp) and gesture (40-48dp)
+        // must be <= 16dp (natural system bar delta), eliminating the previous 56dp vs 104dp canyon!
+        val clearanceDeltaDp = Math.abs(visibleClearance3BtnDp - visibleClearanceGestureDp)
+        assertTrue("Clearance difference across nav modes must be <= 16dp", clearanceDeltaDp <= 16f)
+
+        // 4. Pre-attached estimation:
+        // 3-button nav before attach (windowOffset = -1) returns 0 to prevent initial jump
+        assertEquals(
+            0,
+            KeyboardLayoutSpec.resolveImeBottomPaddingPx(
+                navBottomPx = navBottom3BtnPx,
+                gestureBottomPx = 0,
+                density = density,
+                windowOffsetFromScreenBottomPx = -1
+            )
+        )
+        // Gesture nav before attach returns 12dp comfort padding
+        assertEquals(
+            24,
+            KeyboardLayoutSpec.resolveImeBottomPaddingPx(
+                navBottomPx = 0,
+                gestureBottomPx = 0,
+                density = density,
+                windowOffsetFromScreenBottomPx = -1
+            )
+        )
+
+        // 5. Edge-to-Edge protection:
+        // If an edge-to-edge window ever extends behind the 3-button nav bar (windowOffset = 0),
+        // it MUST pad by navBottomPx (96px) so keys are not obscured by buttons.
+        assertEquals(
+            96,
+            KeyboardLayoutSpec.resolveImeBottomPaddingPx(
+                navBottomPx = 96,
+                gestureBottomPx = 0,
+                density = density,
+                windowOffsetFromScreenBottomPx = 0
+            )
+        )
+
+        // 6. Cross-density validation (1.0x to 4.0x)
+        for (dens in listOf(1.0f, 1.5f, 2.0f, 2.625f, 3.0f, 3.5f, 4.0f)) {
+            val navPx = (48f * dens).toInt()
+            val pad3B = KeyboardLayoutSpec.resolveImeBottomPaddingPx(
+                navBottomPx = navPx,
+                gestureBottomPx = 0,
+                density = dens,
+                windowOffsetFromScreenBottomPx = navPx
+            )
+            assertEquals(0, pad3B)
+
+            val padGest = KeyboardLayoutSpec.resolveImeBottomPaddingPx(
+                navBottomPx = 0,
+                gestureBottomPx = 0,
+                density = dens,
+                windowOffsetFromScreenBottomPx = 0
+            )
+            assertEquals((12f * dens).toInt(), padGest)
+        }
+    }
 }
 
