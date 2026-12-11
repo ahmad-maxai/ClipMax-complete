@@ -631,7 +631,7 @@ class KeyboardLayoutSpecTest {
     @Test
     fun testCrossDeviceBottomElevationConsistency() {
         val density = 2.0f
-        val baseGeom = KeyboardLayoutSpec.baseGeometryFor("normal")
+        val baseGeom = KeyboardLayoutSpec.computeGeometryDp("normal", 800f, isLandscape = false)
         val keyRowBottomPadPx = (baseGeom.bottomPaddingDp * density).toInt() // 16px (8dp)
 
         // 1. Problematic 3-Button Device (720x1611, Android Go):
