@@ -733,6 +733,18 @@ class KeyboardLayoutSpecTest {
             )
             assertEquals((12f * dens).toInt(), padGest)
         }
+
+        // 7. Sub-4dp OEM rounding tolerance on 3-button nav:
+        // Minor 1-2px difference between display real metrics and decor bottom must NOT trigger 12dp jump.
+        assertEquals(
+            0,
+            KeyboardLayoutSpec.resolveImeBottomPaddingPx(
+                navBottomPx = 96,
+                gestureBottomPx = 0,
+                density = 2.0f,
+                windowOffsetFromScreenBottomPx = 94
+            )
+        )
     }
 }
 

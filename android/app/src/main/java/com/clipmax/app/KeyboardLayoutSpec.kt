@@ -956,8 +956,10 @@ internal object KeyboardLayoutSpec {
         // If window placement is measured:
         if (windowOffsetFromScreenBottomPx >= 0) {
             val unhandledNavPx = maxOf(0, navBottomPx - windowOffsetFromScreenBottomPx)
-            // If window is edge-to-edge behind the navigation bar, pad by unhandledNavPx:
-            return if (unhandledNavPx > 0) {
+            val roundingTolerancePx = (4f * density).toInt()
+            // If window is edge-to-edge behind the navigation bar (beyond minor sub-pixel rounding),
+            // pad by unhandledNavPx:
+            return if (unhandledNavPx > roundingTolerancePx) {
                 maxOf(unhandledNavPx, minComfortPx)
             } else {
                 0

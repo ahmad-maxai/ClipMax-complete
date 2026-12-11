@@ -187,14 +187,20 @@ All measurements below use density $2.0\text{x}$ ($1\text{dp} = 2\text{px}$).
 
 ## 6. Verification and Compatibility Matrix
 
-### 6.1 Unit Test Coverage
-The automated test `KeyboardLayoutSpecTest.testCrossDeviceBottomElevationConsistency` verifies:
-- Problematic 3-button device returns `0px` internal padding, achieving exact `56dp` visible bottom clearance.
-- Owner's gesture phone returns `24px` internal padding, preserving `48dp` visible bottom clearance.
-- Cross-mode clearance delta is $\le 16\text{dp}$, eliminating the prior $56\text{dp}$ vs $104\text{dp}$ disparity.
-- Pre-attach estimations prevent layout jump before view attachment.
-- Edge-to-edge fallback pads correctly if the window extends behind the navigation bar.
-- Tested densities: $1.0\text{x}$ (mdpi), $1.5\text{x}$ (hdpi), $2.0\text{x}$ (xhdpi), $2.625\text{x}$, $3.0\text{x}$ (xxhdpi), $3.5\text{x}$, $4.0\text{x}$ (xxxhdpi).
+### 6.1 Verification Provenance (Physical Device vs Automated Tests)
+- **Before-Fix Physical Device Evidence:**
+  - *3-button navigation device (`BF6-SE668SABCDE-SGo-OP-241218V866`, 720×1611):* Measured directly from physical-device capture `docs/device-compatibility/screenshots/Screenshot_20261210-080615_e8626413.jpg` ($y_{\text{row4}} = 1404$, display bottom $= 1611$, clearance $= 207\text{ px}$).
+  - *Owner's primary phone (720×1600, gesture navigation):* Measured directly from physical-device captures `Screenshot_20261210-102933_6569fdb9.png` and `Screenshot_20261211-082117_5678a459.png` ($y_{\text{row4}} = 1504$, display bottom $= 1600$, clearance $= 96\text{ px}$).
+- **After-Fix Automated Unit Test & CI Verification:**
+  - *Note:* Live post-fix physical-device screenshots / Android emulator ADB dumps require running the newly built debug APK on hardware; post-fix pixel rows above reflect deterministic mathematical geometry verified by JVM unit tests.
+  - `KeyboardLayoutSpecTest.testCrossDeviceBottomElevationConsistency` (executed via `./gradlew --no-daemon testDebugUnitTest`) verifies:
+    - Problematic 3-button device returns `0px` internal padding, yielding `56dp` (`112px`) visible bottom clearance.
+    - Owner's gesture phone returns `24px` (`12dp`) internal padding, preserving `48dp` visible bottom clearance.
+    - Cross-mode clearance delta is $\le 16\text{dp}$, eliminating the prior $56\text{dp}$ vs $104\text{dp}$ disparity.
+    - Pre-attach estimations prevent layout jump before view attachment.
+    - Edge-to-edge fallback pads correctly if the window extends behind the navigation bar.
+    - Sub-4dp OEM rounding tolerance (`navBottomPx = 96`, `windowOffset = 94` $\rightarrow$ `0px`) prevents spurious 12dp jumps.
+    - Tested densities: $1.0\text{x}$ (mdpi), $1.5\text{x}$ (hdpi), $2.0\text{x}$ (xhdpi), $2.625\text{x}$, $3.0\text{x}$ (xxhdpi), $3.5\text{x}$, $4.0\text{x}$ (xxxhdpi).
 
 ### 6.2 Android API Compatibility (API 26 – API 35)
 
@@ -203,7 +209,7 @@ The automated test `KeyboardLayoutSpecTest.testCrossDeviceBottomElevationConsist
 | **API 26–28 (Oreo, Pie)** | `systemWindowInsetBottom`, `Display.getRealMetrics` | Docked above nav bar by WindowManager | Navigation bar not double-counted; 0px internal padding on 3-button nav. |
 | **API 29 (Android 10)** | `Api29ImeWindowCompat.readBottomInsets` | Docked above nav bar or gesture bar | Full gesture navigation insets supported; 12dp comfort padding applied. |
 | **API 30–33 (Android 11–13)** | `WindowInsets.Type.navigationBars()`, `WindowMetrics` | WindowManager docks above nav bar; display metrics separated | WindowMetrics display-level insets no longer pollute window padding. |
-| **API 34–35 (Android 14–15)** | Modern insets controller & dynamic offset | WindowManager docks above nav bar (opt-in edge-to-edge) | Dynamic offset detection verifies window position; edge-to-edge protected. |
+| **API 34–35 (Android 14–15)** | Modern insets controller & dynamic offset | WindowManager docks above nav bar (or edge-to-edge under API 35) | Dynamic offset detection verifies window position; edge-to-edge protected. |
 
 ### 6.3 Strict Safeguard Audit
 - **Working popup-key fix:** 100% untouched.

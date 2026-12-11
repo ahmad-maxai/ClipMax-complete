@@ -28,6 +28,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
 import android.text.TextUtils
+import android.util.DisplayMetrics
 import android.util.LruCache
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -758,11 +759,25 @@ class ClipMaxImeService : InputMethodService() {
     private fun updateWindowInsets(insets: WindowInsets) {
         val root = imeRootFrame ?: return
         insetsAppliedThisWindowShow = true
+        val windowOffsetBefore = resolveWindowBottomElevationOffsetPx()
         val bottomPadding = resolveBottomInsetFromInsets(insets)
         lastKnownBottomInsetPx = bottomPadding
         if (root.paddingBottom != bottomPadding) {
             root.setPadding(0, 0, 0, bottomPadding)
             enforceCanonicalImeDimensions()
+        }
+        if (windowOffsetBefore < 0) {
+            root.post {
+                if (!serviceDestroyed && root.isAttachedToWindow && resolveWindowBottomElevationOffsetPx() >= 0) {
+                    val refreshed = root.rootWindowInsets ?: insets
+                    val resolved = resolveBottomInsetFromInsets(refreshed)
+                    lastKnownBottomInsetPx = resolved
+                    if (root.paddingBottom != resolved) {
+                        root.setPadding(0, 0, 0, resolved)
+                        enforceCanonicalImeDimensions()
+                    }
+                }
+            }
         }
     }
 
